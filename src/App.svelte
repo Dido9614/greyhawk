@@ -1,0 +1,68 @@
+<script lang="ts">
+  import { app } from './lib/app.svelte'
+  import Home from './components/Home.svelte'
+  import Maps from './components/Maps.svelte'
+  import NoteView from './components/NoteView.svelte'
+  import SearchPage from './components/SearchPage.svelte'
+  import Sidebar from './components/Sidebar.svelte'
+  import Welcome from './components/Welcome.svelte'
+
+  let menuOpen = $state(false)
+  const title = $derived.by(() => {
+    const r = app.route
+    if (!app.vault) return 'Масата на ДМ-а'
+    if (r.name === 'note') return (app.vault.notes.get(r.path)?.title ?? 'Бележка') + ' · Масата на ДМ-а'
+    if (r.name === 'maps') return 'Карти · Масата на ДМ-а'
+    if (r.name === 'search') return `Търсене: ${r.q} · Масата на ДМ-а`
+    return 'Масата на ДМ-а'
+  })
+  $effect(() => {
+    document.title = title
+  })
+</script>
+
+{#if !app.vault}
+  <Welcome />
+{:else}
+  <div class="shell" class:menu={menuOpen}>
+    <aside>
+      <div class="brand">
+        <a href="#/">Масата на ДМ-а</a>
+        <button class="icon" title="Прочети трезора наново" aria-label="Прочети трезора наново" onclick={() => app.refresh()} disabled={!!app.progress}>↻</button>
+      </div>
+      <Sidebar onnavigate={() => (menuOpen = false)} />
+    </aside>
+    <button class="burger" aria-label="Меню" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>☰</button>
+    <main id="main">
+      {#if app.progress}<div class="reload">Чета трезора… {app.progress.done}/{app.progress.total}</div>{/if}
+      {#key app.route}
+        {#if app.route.name === 'note'}
+          <NoteView path={app.route.path} heading={app.route.heading} />
+        {:else if app.route.name === 'maps'}
+          <Maps />
+        {:else if app.route.name === 'search'}
+          <SearchPage q={app.route.q} />
+        {:else}
+          <Home />
+        {/if}
+      {/key}
+    </main>
+  </div>
+{/if}
+
+<style>
+  .shell { height: 100%; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
+  aside { background: var(--bg-2); border-right: 1px solid var(--line); overflow-y: auto; }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 14px 14px 0; }
+  .brand a { flex: 1; font: 700 20px var(--sc); color: var(--gold); text-decoration: none; }
+  .icon { background: none; border: 1px solid var(--line); border-radius: 8px; width: 36px; height: 36px; color: var(--ink-2); }
+  main { overflow-y: auto; height: 100%; }
+  .burger { display: none; }
+  .reload { position: sticky; top: 0; z-index: 5; background: #3a2f1c; color: var(--gold); padding: 6px 14px; font-size: 14px; }
+  @media (max-width: 860px) {
+    .shell { grid-template-columns: 1fr; }
+    aside { position: fixed; inset: 0 auto 0 0; width: min(320px, 86vw); z-index: 40; transform: translateX(-100%); transition: transform .2s; box-shadow: 0 0 40px rgba(0,0,0,.6); }
+    .shell.menu aside { transform: none; }
+    .burger { display: block; position: fixed; right: 14px; bottom: 14px; z-index: 41; width: 52px; height: 52px; border-radius: 50%; border: 0; background: var(--gold); color: #20180a; font-size: 22px; box-shadow: 0 6px 20px rgba(0,0,0,.5); }
+  }
+</style>
