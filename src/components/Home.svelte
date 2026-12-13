@@ -32,17 +32,6 @@
       .slice(0, 8),
   )
 
-  let copied = $state('')
-  async function copyPrompt(path: string) {
-    const text = `Продължаваме соло играта. Прочети „${path}“ от трезора ми (D:\\${vault.source.name}) и продължи от текущата сцена.`
-    try {
-      await navigator.clipboard.writeText(text)
-      copied = path
-      setTimeout(() => (copied = ''), 2000)
-    } catch {
-      copied = ''
-    }
-  }
   const fmt = (t: number) => (t ? new Date(t).toLocaleDateString('bg-BG', { day: 'numeric', month: 'short' }) : '')
 </script>
 
@@ -63,7 +52,7 @@
       <div class="acts">
         <a class="btn primary" href="#/table">Към масата</a>
         <a class="btn" href={noteHref(s.path)}>Дневник</a>
-        <button class="btn" onclick={() => copyPrompt(s.path)}>{copied === s.path ? 'Копирано' : 'Копирай подкана за Claude'}</button>
+        <a class="btn" href="#/turn">Ход за Claude</a>
       </div>
     </section>
   {/each}

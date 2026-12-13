@@ -11,6 +11,7 @@ export type Route =
   | { name: 'note'; path: string; heading?: string }
   | { name: 'maps' }
   | { name: 'table' }
+  | { name: 'turn' }
   | { name: 'search'; q: string }
 
 export function parseHash(hash: string): Route {
@@ -21,6 +22,7 @@ export function parseHash(hash: string): Route {
   }
   if (h === 'maps') return { name: 'maps' }
   if (h === 'table') return { name: 'table' }
+  if (h === 'turn') return { name: 'turn' }
   if (h.startsWith('search/')) return { name: 'search', q: decodeURIComponent(h.slice(7)) }
   return { name: 'home' }
 }

@@ -1,0 +1,182 @@
+import { feet, mapFeet, type GameState, type Token } from '../game/state'
+import type { ParsedNote } from '../vault/parse'
+import type { Vault } from '../vault/vault'
+
+export const JOURNAL_PATH = '0. DM/Соло/Хроника.md'
+
+/** Splits a note body into `## Heading` sections (heading text → content). */
+export function sections(body: string): Map<string, string> {
+  const out = new Map<string, string>()
+  const parts = body.split(/^##\s+/m)
+  for (const part of parts.slice(1)) {
+    const nl = part.indexOf('\n')
+    const head = (nl < 0 ? part : part.slice(0, nl)).trim()
+    out.set(head, (nl < 0 ? '' : part.slice(nl + 1)).trim())
+  }
+  return out
+}
+
+export function findSection(secs: Map<string, string>, ...names: string[]): string {
+  for (const [k, v] of secs) if (names.some((n) => k.toLowerCase().includes(n.toLowerCase()))) return v
+  return ''
+}
+
+/** Plain-ish text for the prompt: no frontmatter-only syntax, images, Dataview, HTML or wiki-link brackets. */
+export function cleanText(md: string): string {
+  return md
+    .replace(/```(dataviewjs|dataview|meta-bind[\w-]*)[\s\S]*?```/g, '')
+    .replace(/%%[\s\S]*?%%/g, '')
+    .replace(/!\[\[[^\]]*\]\]/g, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\[\[([^\]|#]*)(#[^\]|]*)?\|([^\]]*)\]\]/g, '$3')
+    .replace(/\[\[([^\]|#]*)(#[^\]|]*)?\]\]/g, (_m, a: string, h?: string) => a || (h ? h.slice(1) : ''))
+    .replace(/^>\s?\[!([\w-]+)\][+-]?\s*/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/** First part of a note, cut at a paragraph or sentence boundary. */
+export function excerpt(note: ParsedNote, max = 700): string {
+  // Callouts (infoboxes, DM tips, Dataview panels) are mostly metadata: leave them out of excerpts.
+  const body = note.body.replace(/^#\s.*\n/, '').replace(/^>.*(\n|$)/gm, '')
+  const text = cleanText(body)
+  if (text.length <= max) return text
+  const cut = text.slice(0, max)
+  const at = Math.max(cut.lastIndexOf('\n\n'), cut.lastIndexOf('. '))
+  return (at > max * 0.5 ? cut.slice(0, at + 1) : cut).trim() + ' …'
+}
+
+export function soloNote(vault: Vault): ParsedNote | undefined {
+  return [...vault.notes.values()].find((n) => /^Соло(\s|$|[–-])/i.test(n.name))
+}
+
+export function sceneOf(game: GameState, solo?: ParsedNote): string {
+  if (game.scene.trim()) return game.scene.trim()
+  const m = solo && /\*\*Текуща сцена:\*\*\s*([^\n]+)/.exec(solo.body)
+  return m ? cleanText(m[1]) : ''
+}
+
+/**
+ * Notes worth sending with this turn: those linked from or named in the given text.
+ * A note title (3+ letters) counts when it appears in the text; titles are matched as
+ * prefixes of words, so Bulgarian endings ("Иуза", "Хомлет") still match.
+ */
+export function relevantNotes(vault: Vault, text: string, exclude: string[] = [], limit = 4): string[] {
+  const low = text.toLowerCase()
+  const scores = new Map<string, number>()
+  const bump = (p: string | undefined, n: number) => {
+    if (!p || !p.endsWith('.md') || exclude.includes(p)) return
+    if (p.split('/').some((s) => s.startsWith('_'))) return
+    scores.set(p, (scores.get(p) ?? 0) + n)
+  }
+  for (const m of text.matchAll(/\[\[([^\]|#]+)/g)) bump(vault.resolve(m[1].trim()), 5)
+  for (const n of vault.notes.values()) {
+    if (/Записки|Сесия/i.test(n.folder) || /^\d+\s*-\s*Сесия/i.test(n.name)) continue
+    for (const name of new Set([n.name, n.title, ...n.aliases])) {
+      if (name.length < 3) continue
+      const re = new RegExp('(^|[^\\p{L}])' + name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'u')
+      if (re.test(low)) {
+        bump(n.path, 2 + Math.min(3, name.length / 6))
+        break
+      }
+    }
+  }
+  return [...scores.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([p]) => p)
+}
+
+function tokenLine(t: Token, hero: Token | undefined, ft: number): string {
+  const parts = [`${t.name} (${t.id}) в (${t.x},${t.y})`, `${t.hp}/${t.maxHp} HP`]
+  if (hero && hero.id !== t.id) parts.push(`${feet(hero, t, ft)} фута от ${hero.name}`)
+  if (t.moved) parts.push(`изминал ${t.moved}/${t.speed} ф. този ход`)
+  if (t.cond) parts.push(t.cond)
+  if (t.hidden) parts.push('скрит от героя')
+  return '- ' + parts.join(' · ')
+}
+
+export function tableSummary(game: GameState): string {
+  const b = game.battle
+  const ft = mapFeet(game)
+  const hero = b.tokens.find((t) => t.kind === 'pc')
+  const map = b.map ? b.map.split('/').pop()!.replace(/\.\w+$/, '') : 'празна мрежа'
+  const lines = [`Карта: ${map} · квадрат = ${ft} фута · рунд ${b.round}`]
+  if (b.tokens.length) lines.push(...b.tokens.map((t) => tokenLine(t, hero, ft)))
+  if (b.areas.length) lines.push('Зони: ' + b.areas.map((a) => `${a.label || a.shape} ${a.size} ф. при (${a.cx.toFixed(1)},${a.cy.toFixed(1)})`).join('; '))
+  return lines.join('\n')
+}
+
+export function heroSummary(game: GameState): string {
+  const h = game.hero
+  const res = h.resources.map((r) => `${r.name} ${r.cur}/${r.max}`).join(', ')
+  return [
+    `${h.name}: ${h.hp}/${h.maxHp} HP${h.tempHp ? ` (+${h.tempHp} временни)` : ''}, AC ${h.ac}, скорост ${h.speed} ф.`,
+    res && `Ресурси: ${res}`,
+    h.conditions.length ? `Състояния: ${h.conditions.join(', ')}` : '',
+    h.notes,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+export const SCHEMA = `{
+  "scene": "1–3 изречения: къде е героят и какво става сега",
+  "hero": { "hp": 24, "tempHp": 0, "conditions": ["отровен"], "resources": { "Action Surge": 0 } },
+  "tokens": { "<id>": { "x": 5, "y": 4, "hp": 3, "cond": "повален", "hidden": false } },
+  "add": [ { "id": "kultist-2", "name": "Култист", "kind": "foe", "x": 3, "y": 2, "hp": 9, "maxHp": 9, "speed": 30 } ],
+  "remove": ["<id>"],
+  "round": 6,
+  "log": ["кратък ред за дневника на масата"],
+  "journal": "2–4 изречения за хрониката: какво се случи в този ход"
+}`
+
+export interface PromptInput {
+  game: GameState
+  solo?: ParsedNote
+  notes: ParsedNote[]
+  journalTail: string
+  action: string
+  includeSecrets: boolean
+}
+
+export function buildPrompt(i: PromptInput): string {
+  const secs = i.solo ? sections(i.solo.body) : new Map<string, string>()
+  const heroSheet = cleanText(findSection(secs, 'Героят'))
+  const rules = cleanText(findSection(secs, 'Правила на масата'))
+  const npcs = cleanText(findSection(secs, 'NPC'))
+  const secrets = cleanText(findSection(secs, 'Тайни'))
+  const evil = cleanText(findSection(secs, 'Ходове на злото'))
+  const scene = sceneOf(i.game, i.solo)
+
+  const out: string[] = []
+  out.push(
+    `Ти си ДМ на соло игра по D&D 2024 в света на Грейхоук (576 CY). Отговаряй на български.`,
+    `Стил: кратко и живо описание (до ~200 думи), реакциите на NPC-тата, после 3–5 номерирани опции и „или нещо друго“. Когато трябва хвърляне, кажи точно какво да хвърли играчът (умение или атака и модификатор). За NPC-тата хвърляш ти и показваш резултата. Не издавай тайните направо; разкривай ги чрез улики.`,
+    `Накрая добави блок \`\`\`игра с JSON само с това, което се промени (пропусни ненужните полета). Позициите са в квадрати (x — колона, y — ред). Схема:\n\`\`\`\n${SCHEMA}\n\`\`\``,
+  )
+  if (rules) out.push(`## Правила на масата\n${rules}`)
+  out.push(`## Героят\n${heroSummary(i.game)}${heroSheet ? '\n' + heroSheet : ''}`)
+  out.push(`## Масата\n${tableSummary(i.game)}`)
+  if (scene) out.push(`## Сцена\n${scene}`)
+  if (i.journalTail.trim()) out.push(`## Хроника (последно)\n${i.journalTail.trim()}`)
+  if (npcs) out.push(`## NPC-та\n${npcs}`)
+  if (i.includeSecrets && (secrets || evil)) out.push(`## Само за ДМ\n${[secrets, evil && 'Ходове на злото:\n' + evil].filter(Boolean).join('\n')}`)
+  for (const n of i.notes) out.push(`## Бележка: ${n.title}\n${excerpt(n)}`)
+  const last = i.game.log.slice(-6).map((e) => '- ' + e.text).join('\n')
+  if (last) out.push(`## Последно на масата\n${last}`)
+  out.push(`## Ходът на играча\n${i.action.trim() || '(продължи сцената)'}`)
+  return out.join('\n\n')
+}
+
+/** Last entries of the journal note (everything after the last few "### " headings). */
+export function journalTail(text: string, entries = 4, maxChars = 1500): string {
+  const parts = text.split(/^### /m).slice(1)
+  const tail = parts.slice(-entries).map((p) => '### ' + p.trim()).join('\n')
+  return tail.length > maxChars ? '…' + tail.slice(-maxChars) : tail
+}
+
+/** Rough token estimate for Bulgarian text (Cyrillic costs more tokens per character). */
+export function estimateTokens(text: string): number {
+  return Math.round(text.length / 2.6)
+}

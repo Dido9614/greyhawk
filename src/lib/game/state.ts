@@ -79,6 +79,8 @@ export interface LogEntry {
 export interface GameState {
   version: 1
   updated: string
+  /** Where the hero is and what is happening, in a few sentences. */
+  scene: string
   hero: Hero
   battle: Battle
   calib: Record<string, Calibration>
@@ -90,6 +92,7 @@ export function emptyGame(): GameState {
   return {
     version: 1,
     updated: new Date().toISOString(),
+    scene: '',
     hero: { name: 'Герой', hp: 10, maxHp: 10, tempHp: 0, ac: 10, speed: 30, resources: [], conditions: [], notes: '' },
     battle: { map: null, round: 1, turn: null, tokens: [], areas: [] },
     calib: {},
@@ -110,6 +113,7 @@ export function parseGame(text: string): GameState {
   return {
     version: 1,
     updated: str(raw.updated, base.updated),
+    scene: str(raw.scene),
     hero: {
       name: str(h.name, base.hero.name),
       hp: num(h.hp, base.hero.hp),

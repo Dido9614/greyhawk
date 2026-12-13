@@ -1,0 +1,129 @@
+import { addLog, newTokenId, type GameState, type Token, type TokenKind } from '../game/state'
+
+export interface Changes {
+  scene?: string
+  hero?: { hp?: number; tempHp?: number; conditions?: string[]; resources?: Record<string, number> }
+  tokens?: Record<string, Partial<Pick<Token, 'x' | 'y' | 'hp' | 'maxHp' | 'cond' | 'hidden' | 'name' | 'speed'>>>
+  add?: Partial<Token>[]
+  remove?: string[]
+  round?: number
+  log?: string[]
+  journal?: string
+}
+
+/** Finds the ```игра block (or the last ```json block) in a DM reply and parses it. */
+export function extractChanges(reply: string): { changes: Changes | null; error?: string; narrative: string } {
+  const blocks = [...reply.matchAll(/```[ \t]*(игра|json|game)?[ \t]*\r?\n([\s\S]*?)```/gi)]
+  const pick = blocks.filter((b) => (b[1] ?? '').toLowerCase() === 'игра').at(-1) ?? blocks.filter((b) => /^\s*\{/.test(b[2])).at(-1)
+  const narrative = (pick ? reply.replace(pick[0], '') : reply).trim()
+  if (!pick) return { changes: null, narrative }
+  try {
+    const raw = JSON.parse(pick[2].trim())
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { changes: null, error: 'Блокът не е JSON обект.', narrative }
+    return { changes: raw as Changes, narrative }
+  } catch (e) {
+    return { changes: null, error: 'Блокът с промените не е валиден JSON: ' + (e as Error).message, narrative }
+  }
+}
+
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
+/** Human-readable list of what applying the changes will do. */
+export function describe(game: GameState, c: Changes): string[] {
+  const out: string[] = []
+  const h = game.hero
+  if (typeof c.scene === 'string' && c.scene.trim()) out.push('Нова сцена: ' + c.scene.trim())
+  if (c.hero) {
+    if (isNum(c.hero.hp) && c.hero.hp !== h.hp) out.push(`${h.name}: HP ${h.hp} → ${c.hero.hp}`)
+    if (isNum(c.hero.tempHp) && c.hero.tempHp !== h.tempHp) out.push(`${h.name}: временни HP ${h.tempHp} → ${c.hero.tempHp}`)
+    if (Array.isArray(c.hero.conditions)) out.push(`${h.name}: състояния → ${c.hero.conditions.join(', ') || 'няма'}`)
+    for (const [k, v] of Object.entries(c.hero.resources ?? {})) {
+      const r = h.resources.find((x) => x.name.toLowerCase() === k.toLowerCase())
+      out.push(r ? `${r.name}: ${r.cur} → ${v}` : `Непознат ресурс „${k}“ (ще бъде пропуснат)`)
+    }
+  }
+  for (const [id, t] of Object.entries(c.tokens ?? {})) {
+    const cur = game.battle.tokens.find((k) => k.id === id)
+    if (!cur) {
+      out.push(`Няма жетон „${id}“ (ще бъде пропуснат)`)
+      continue
+    }
+    const bits: string[] = []
+    if (isNum(t.x) || isNum(t.y)) bits.push(`отива на (${t.x ?? cur.x},${t.y ?? cur.y})`)
+    if (isNum(t.hp)) bits.push(`HP ${cur.hp} → ${t.hp}`)
+    if (typeof t.cond === 'string') bits.push(`състояния: ${t.cond || 'няма'}`)
+    if (typeof t.hidden === 'boolean') bits.push(t.hidden ? 'скрит' : 'видим')
+    if (bits.length) out.push(`${cur.name}: ${bits.join(', ')}`)
+  }
+  for (const a of c.add ?? []) out.push(`Нов жетон: ${a.name ?? '?'} в (${a.x ?? 0},${a.y ?? 0})`)
+  for (const id of c.remove ?? []) {
+    const cur = game.battle.tokens.find((k) => k.id === id)
+    out.push(cur ? `Маха се: ${cur.name}` : `Няма жетон „${id}“ за махане`)
+  }
+  if (isNum(c.round) && c.round !== game.battle.round) out.push(`Рунд ${game.battle.round} → ${c.round}`)
+  if (typeof c.journal === 'string' && c.journal.trim()) out.push('Запис в хрониката')
+  return out
+}
+
+const KINDS: TokenKind[] = ['pc', 'foe', 'ally', 'npc']
+const COLORS: Record<TokenKind, string> = { pc: '#4f9cf0', foe: '#d94a3d', ally: '#4fb07c', npc: '#c9a24a' }
+
+/** Applies the changes in place. Unknown ids and resources are skipped. */
+export function applyChanges(game: GameState, c: Changes) {
+  const h = game.hero
+  if (typeof c.scene === 'string' && c.scene.trim()) game.scene = c.scene.trim()
+  if (c.hero) {
+    if (isNum(c.hero.hp)) h.hp = Math.max(0, Math.min(h.maxHp, Math.round(c.hero.hp)))
+    if (isNum(c.hero.tempHp)) h.tempHp = Math.max(0, Math.round(c.hero.tempHp))
+    if (Array.isArray(c.hero.conditions)) h.conditions = c.hero.conditions.map(String).filter(Boolean)
+    for (const [k, v] of Object.entries(c.hero.resources ?? {})) {
+      const r = h.resources.find((x) => x.name.toLowerCase() === k.toLowerCase())
+      if (r && isNum(v)) r.cur = Math.max(0, Math.min(r.max, Math.round(v)))
+    }
+    const pc = game.battle.tokens.find((t) => t.kind === 'pc' && t.name === h.name)
+    if (pc) pc.hp = h.hp
+  }
+  for (const [id, t] of Object.entries(c.tokens ?? {})) {
+    const cur = game.battle.tokens.find((k) => k.id === id)
+    if (!cur) continue
+    if (isNum(t.x)) cur.x = Math.round(t.x)
+    if (isNum(t.y)) cur.y = Math.round(t.y)
+    if (isNum(t.maxHp)) cur.maxHp = Math.max(1, Math.round(t.maxHp))
+    if (isNum(t.hp)) cur.hp = Math.max(0, Math.min(cur.maxHp, Math.round(t.hp)))
+    if (isNum(t.speed)) cur.speed = t.speed
+    if (typeof t.cond === 'string') cur.cond = t.cond
+    if (typeof t.name === 'string' && t.name.trim()) cur.name = t.name.trim()
+    if (typeof t.hidden === 'boolean') cur.hidden = t.hidden || undefined
+    if (cur.kind === 'pc' && cur.name === h.name && isNum(t.hp)) h.hp = cur.hp
+  }
+  for (const a of c.add ?? []) {
+    const name = String(a.name ?? 'Нов').trim() || 'Нов'
+    const kind = KINDS.includes(a.kind as TokenKind) ? (a.kind as TokenKind) : 'foe'
+    const id = a.id && !game.battle.tokens.some((t) => t.id === a.id) ? String(a.id) : newTokenId(game, name)
+    const maxHp = isNum(a.maxHp) ? a.maxHp : isNum(a.hp) ? a.hp : 10
+    game.battle.tokens.push({
+      id, name, kind,
+      x: isNum(a.x) ? Math.round(a.x) : 0,
+      y: isNum(a.y) ? Math.round(a.y) : 0,
+      size: isNum(a.size) ? Math.max(1, Math.round(a.size)) : 1,
+      hp: isNum(a.hp) ? a.hp : maxHp, maxHp,
+      speed: isNum(a.speed) ? a.speed : 30,
+      moved: 0, cond: typeof a.cond === 'string' ? a.cond : '',
+      hidden: a.hidden === true || undefined,
+      color: COLORS[kind],
+    })
+  }
+  if (Array.isArray(c.remove)) game.battle.tokens = game.battle.tokens.filter((t) => !c.remove!.includes(t.id))
+  if (isNum(c.round) && c.round >= 1 && c.round !== game.battle.round) {
+    game.battle.round = Math.round(c.round)
+    for (const t of game.battle.tokens) t.moved = 0
+  }
+  for (const line of c.log ?? []) if (typeof line === 'string' && line.trim()) addLog(game, line.trim())
+}
+
+/** Appends a dated entry to the journal note text. */
+export function appendJournal(existing: string, entry: string, when = new Date()): string {
+  const head = existing.trim() ? existing.replace(/\s*$/, '\n\n') : '---\nпринадлежи:\n  - DM\n---\n# Хроника на соло играта\n\n'
+  const stamp = when.toLocaleString('bg-BG', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+  return `${head}### ${stamp}\n${entry.trim()}\n`
+}

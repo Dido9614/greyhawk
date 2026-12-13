@@ -7,6 +7,7 @@
   import Sidebar from './components/Sidebar.svelte'
   import Welcome from './components/Welcome.svelte'
   import Table from './components/table/Table.svelte'
+  import Turn from './components/Turn.svelte'
 
   let menuOpen = $state(false)
   const title = $derived.by(() => {
@@ -15,6 +16,7 @@
     if (r.name === 'note') return (app.vault.notes.get(r.path)?.title ?? 'Бележка') + ' · Масата на ДМ-а'
     if (r.name === 'maps') return 'Карти · Масата на ДМ-а'
     if (r.name === 'table') return 'Маса за игра · Масата на ДМ-а'
+    if (r.name === 'turn') return 'Ход за Claude · Масата на ДМ-а'
     if (r.name === 'search') return `Търсене: ${r.q} · Масата на ДМ-а`
     return 'Масата на ДМ-а'
   })
@@ -40,6 +42,8 @@
       {#key app.route}
         {#if app.route.name === 'note'}
           <NoteView path={app.route.path} heading={app.route.heading} />
+        {:else if app.route.name === 'turn'}
+          <Turn />
         {:else if app.route.name === 'table'}
           <Table />
         {:else if app.route.name === 'maps'}

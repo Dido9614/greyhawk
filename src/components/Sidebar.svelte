@@ -49,6 +49,7 @@
   <div class="quick">
     <a href="#/" class:cur={app.route.name === 'home'}>Начало</a>
     <a href="#/table" class:cur={app.route.name === 'table'}>Маса</a>
+    <a href="#/turn" class:cur={app.route.name === 'turn'}>Ход</a>
     <a href="#/maps" class:cur={app.route.name === 'maps'}>Карти</a>
   </div>
 
@@ -67,7 +68,7 @@
   .hits b { font-weight: 600; }
   .hits span { font-size: 12px; color: var(--ink-3); }
   .hits .all { color: var(--gold); font-size: 14px; }
-  .quick { display: flex; gap: 6px; padding: 0 4px; }
+  .quick { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 0 4px; }
   .quick a { flex: 1; text-align: center; padding: 8px; border-radius: 8px; background: var(--bg-3); color: var(--ink); text-decoration: none; font-weight: 600; }
   .quick a.cur { background: #3a2f1c; color: var(--gold); }
 </style>
