@@ -149,7 +149,8 @@ export interface PromptInput {
   lastReply?: string
 }
 
-export function buildPrompt(i: PromptInput): string {
+/** The prompt split for the API: fixed instructions (system) and this turn's material (user). */
+export function buildPromptParts(i: PromptInput): { system: string; user: string } {
   const secs = i.solo ? sections(i.solo.body) : new Map<string, string>()
   const heroSheet = cleanText(findSection(secs, 'Героят'))
   const rules = cleanText(findSection(secs, 'Правила на масата'))
@@ -158,13 +159,14 @@ export function buildPrompt(i: PromptInput): string {
   const evil = cleanText(findSection(secs, 'Ходове на злото'))
   const scene = sceneOf(i.game, i.solo)
 
+  const system: string[] = []
   const out: string[] = []
-  out.push(
+  system.push(
     `Ти си ДМ на соло игра по D&D 2024 в света на Грейхоук (576 CY). Отговаряй на български.`,
     `Стил: кратко и живо описание (до ~200 думи), реакциите на NPC-тата, после 3–5 опции, всяка на отделен ред като „1. …“, „2. …“ (играчът може да отговори само с номер). Когато трябва хвърляне, кажи точно какво да хвърли играчът (умение или атака и модификатор). За NPC-тата хвърляш ти и показваш резултата. Не издавай тайните направо; разкривай ги чрез улики.`,
     `Накрая добави блок \`\`\`игра с JSON само с това, което се промени (пропусни ненужните полета). Позициите са в квадрати (x — колона, y — ред). Схема:\n\`\`\`\n${SCHEMA}\n\`\`\``,
   )
-  if (rules) out.push(`## Правила на масата\n${rules}`)
+  if (rules) system.push(`## Правила на масата\n${rules}`)
   out.push(`## Героят\n${heroSummary(i.game)}${heroSheet ? '\n' + heroSheet : ''}`)
   out.push(`## Масата\n${tableSummary(i.game)}`)
   if (scene) out.push(`## Сцена\n${scene}`)
@@ -176,7 +178,13 @@ export function buildPrompt(i: PromptInput): string {
   if (last) out.push(`## Последно на масата\n${last}`)
   if (i.lastReply?.trim()) out.push(`## Предишният ход\n${i.lastReply.trim()}`)
   out.push(`## Ходът на играча\n${i.action.trim() || '(продължи сцената)'}`)
-  return out.join('\n\n')
+  return { system: system.join('\n\n'), user: out.join('\n\n') }
+}
+
+/** The whole prompt as one text, for copying into a chat by hand. */
+export function buildPrompt(i: PromptInput): string {
+  const p = buildPromptParts(i)
+  return p.system + '\n\n' + p.user
 }
 
 /** Last entries of the journal note (everything after the last few "### " headings). */

@@ -3,7 +3,9 @@
   import { tick, untrack } from 'svelte'
   import { app } from '../lib/app.svelte'
   import { appendJournal, applyChanges, describe, extractChanges } from '../lib/claude/apply'
-  import { buildPrompt, estimateTokens, JOURNAL_PATH, journalTail, relevantNotes, sceneOf, soloNote } from '../lib/claude/prompt'
+  import { addSpent, ApiError, callClaude, cost, loadSettings, spent } from '../lib/claude/api'
+  import { buildPrompt, buildPromptParts, estimateTokens, JOURNAL_PATH, journalTail, relevantNotes, sceneOf, soloNote } from '../lib/claude/prompt'
+  import ApiSettings from './ApiSettings.svelte'
   import { applySession, buildSessionPrompt, entriesSinceMark, extractSession, markSessionEnd, sessionNumber } from '../lib/claude/session'
   import { appendTurn, extractOptions, lastReplyContext, parseStory, STORY_PATH } from '../lib/claude/story'
   import type { GameState } from '../lib/game/state'
@@ -62,11 +64,63 @@
   let q = $state('')
   const hits = $derived(q.trim().length > 1 ? vault.find(q, 6).filter((h) => !listed.includes(h.id)) : [])
 
-  const prompt = $derived(
-    store
-      ? buildPrompt({ game: store.game, solo, notes: chosen.map((p) => vault.notes.get(p)!), journalTail: journalTail(journal), action, includeSecrets, lastReply: lastReplyContext(turns) })
-      : '',
+  const promptInput = $derived(
+    store ? { game: store.game, solo, notes: chosen.map((p) => vault.notes.get(p)!), journalTail: journalTail(journal), action, includeSecrets, lastReply: lastReplyContext(turns) } : null,
   )
+  const prompt = $derived(promptInput ? buildPrompt(promptInput) : '')
+
+  // ---------- Direct line to Claude (API key in this browser) ----------
+  let api = $state(loadSettings())
+  let settingsOpen = $state(false)
+  let manualMode = $state(false)
+  const direct = $derived(!!api.key && !manualMode)
+  let streaming = $state<{ player: string; text: string } | null>(null)
+  let abort: AbortController | null = null
+  let lastCost = $state<number | null>(null)
+  let monthly = $state(spent())
+
+  /** Text of the reply shown while it streams: without the ```игра block. */
+  const streamShown = $derived(streaming ? streaming.text.split(/```[ \t]*игра/)[0] : '')
+
+  async function sendToDm() {
+    err = ''
+    if (!action.trim()) {
+      err = 'Напиши какво прави героят или избери опция.'
+      return
+    }
+    if (!promptInput) return
+    const parts = buildPromptParts(promptInput)
+    abort = new AbortController()
+    streaming = { player: action.trim(), text: '' }
+    scrollDown()
+    try {
+      const r = await callClaude({
+        key: api.key,
+        model: api.model,
+        system: parts.system,
+        user: parts.user,
+        signal: abort.signal,
+        onText: (t) => {
+          if (streaming) streaming.text = t
+          if (feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 200) scrollDown()
+        },
+      })
+      const usd = cost(r.usage, api.model)
+      addSpent(usd)
+      lastCost = usd
+      monthly = spent()
+      reply = r.text
+      if (r.stopReason === 'max_tokens') err = 'Отговорът беше отрязан, защото е твърде дълъг. Може да липсват промени по масата.'
+      await addReply()
+    } catch (e) {
+      if ((e as Error)?.name === 'AbortError') err = 'Спряно.'
+      else err = e instanceof ApiError ? e.message : 'Грешка: ' + ((e as Error)?.message ?? e)
+      if (e instanceof ApiError && e.kind === 'key') settingsOpen = true
+    } finally {
+      streaming = null
+      abort = null
+    }
+  }
 
   async function copyPrompt() {
     err = ''
@@ -95,7 +149,6 @@
       return
     }
     busy = true
-    err = ''
     try {
       const before = { game: $state.snapshot(store.game) as GameState, story, journal }
       const c = parsed.changes
@@ -170,6 +223,23 @@
   let sessionMsg = $state('')
   const sessionParsed = $derived(sessionReply.trim() ? extractSession(sessionReply) : null)
   const sessionPreview = $derived(sessionParsed?.update && soloText ? applySession(soloText, sessionParsed.update) : null)
+  let summarizing = $state(false)
+  async function summarizeDirect() {
+    if (!sessionPrompt) return
+    summarizing = true
+    sessionMsg = ''
+    try {
+      const r = await callClaude({ key: api.key, model: api.model, system: 'Ти водиш дневника на соло кампания по D&D. Отговаряй на български.', user: sessionPrompt, maxTokens: 4000 })
+      addSpent(cost(r.usage, api.model))
+      monthly = spent()
+      sessionReply = r.text
+    } catch (e) {
+      sessionMsg = e instanceof ApiError ? e.message : 'Грешка: ' + ((e as Error)?.message ?? e)
+    } finally {
+      summarizing = false
+    }
+  }
+
   async function copySession() {
     try {
       await navigator.clipboard.writeText(sessionPrompt)
@@ -201,6 +271,10 @@
   const h = $derived(store?.game.hero)
 </script>
 
+{#if settingsOpen}
+  <ApiSettings onclose={(saved) => { settingsOpen = false; if (saved) { api = loadSettings(); manualMode = false } }} />
+{/if}
+
 {#if !store || store.status === 'loading'}
   <p class="center muted">Зареждам играта…</p>
 {:else if store.status === 'new'}
@@ -231,7 +305,14 @@
           </div>
         {/each}
 
-        {#if options.length && step === 'write'}
+        {#if streaming}
+          <div class="you"><span class="who">{h?.name}</span>{streaming.player}</div>
+          <div class="dm prose live">
+            {#if streamShown.trim()}{@html html(streamShown)}{:else}<p class="muted">ДМ-ът мисли…</p>{/if}
+          </div>
+        {/if}
+
+        {#if options.length && step === 'write' && !streaming}
           <div class="opts" aria-label="Опции">
             {#each options as o, i (i)}<button onclick={() => pick(o, i)}><b>{i + 1}</b> {o}</button>{/each}
           </div>
@@ -240,12 +321,29 @@
       </div>
 
       <div class="composer">
-        {#if step === 'write'}
+        {#if streaming}
+          <div class="row"><span class="small">ДМ-ът пише…</span><button class="btn" onclick={() => abort?.abort()}>Спри</button></div>
+        {:else if step === 'write' && direct}
+          <textarea id="act" rows="3" bind:value={action} placeholder="Какво прави {h?.name}? Например: „Сплашвам Вериса да каже кой е Учителят. Сплашване 17.“ или просто „2“." oninput={() => (err = '')} onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && sendToDm()}></textarea>
+          <div class="row">
+            <button class="btn primary" onclick={sendToDm} disabled={busy}>Изпрати на ДМ</button>
+            <span class="muted small">Ctrl+Enter изпраща · ≈ {estimateTokens(prompt).toLocaleString('bg-BG')} токена{lastCost !== null ? ` · последният ход ≈ $${lastCost.toFixed(3)}` : ''} · месец ≈ ${monthly.usd.toFixed(2)}</span>
+            <span class="grow"></span>
+            <button class="link small" onclick={() => (settingsOpen = true)}>Настройки на ДМ</button>
+            <button class="link small" onclick={() => (manualMode = true)}>ръчно</button>
+          </div>
+        {:else if step === 'write'}
           <textarea id="act" rows="3" bind:value={action} placeholder="Какво прави {h?.name}? Например: „Сплашвам Вериса да каже кой е Учителят. Сплашване 17.“ или просто „2“." oninput={() => (err = '')} onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && copyPrompt()}></textarea>
           <div class="row">
             <button class="btn primary" onclick={copyPrompt}>Копирай за ДМ</button>
             <a class="btn" href="https://claude.ai/new" target="_blank" rel="noopener noreferrer">Отвори Claude ↗</a>
             <span class="muted small">≈ {estimateTokens(prompt).toLocaleString('bg-BG')} токена · Ctrl+Enter копира</span>
+            <span class="grow"></span>
+            {#if api.key}
+              <button class="link small" onclick={() => (manualMode = false)}>обратно към директния ДМ</button>
+            {:else}
+              <button class="btn connect" onclick={() => (settingsOpen = true)}>Свържи Claude директно</button>
+            {/if}
           </div>
         {:else}
           <p class="small"><b>Подканата е копирана.</b> Постави я в чата с Claude, после копирай целия му отговор и го постави тук:</p>
@@ -293,7 +391,11 @@
           <p class="muted small">Няма соло дневник (бележка, чието име започва със „Соло“).</p>
         {:else}
           <p class="small">{sessionEntries ? `Ходове в хрониката от тази сесия: ${(sessionEntries.match(/^### /gm) ?? []).length}.` : 'Още няма ходове в тази сесия.'}</p>
-          <button class="btn" onclick={copySession} disabled={!sessionEntries}>Копирай подкана за обобщение</button>
+          {#if direct}
+            <button class="btn" onclick={summarizeDirect} disabled={!sessionEntries || summarizing}>{summarizing ? 'Claude обобщава…' : 'Обобщи сесията'}</button>
+          {:else}
+            <button class="btn" onclick={copySession} disabled={!sessionEntries}>Копирай подкана за обобщение</button>
+          {/if}
           <textarea rows="3" bind:value={sessionReply} placeholder="Отговорът с блока ```соло" aria-label="Отговор за обобщението"></textarea>
           {#if sessionParsed?.error}<p class="err">{sessionParsed.error}</p>{/if}
           {#if sessionPreview}
@@ -329,6 +431,9 @@
   .opts button { background: var(--bg-2); border: 1px solid #6b5426; color: var(--ink); border-radius: 999px; padding: 8px 14px; text-align: left; min-height: 40px; }
   .opts button:hover { border-color: var(--gold); }
   .opts b { color: var(--gold); margin-right: 4px; }
+  .live { outline: 1px dashed #b9a578; }
+  .grow { flex: 1; }
+  .connect { border-color: #6b5426; color: var(--gold); }
   .undo { font-size: 13px; color: var(--ink-3); margin: 0; }
   .link { background: none; border: 0; color: var(--gold); text-decoration: underline; padding: 0; }
   .composer { border-top: 1px solid var(--line); background: var(--bg-2); padding: 12px clamp(14px, 4vw, 40px); display: grid; gap: 8px; }
