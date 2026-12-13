@@ -102,6 +102,8 @@ export interface CallOptions {
   model: string
   system: string
   user: string
+  /** Earlier part of the answer, when asking Claude to continue a reply that was cut off. */
+  partial?: string
   maxTokens?: number
   onText?: (text: string) => void
   signal?: AbortSignal
@@ -124,10 +126,16 @@ export async function callClaude(o: CallOptions): Promise<{ text: string; usage:
       },
       body: JSON.stringify({
         model: o.model,
-        max_tokens: o.maxTokens ?? 2000,
+        max_tokens: o.maxTokens ?? 8000,
         stream: true,
         system: [{ type: 'text', text: o.system, cache_control: { type: 'ephemeral' } }],
-        messages: [{ role: 'user', content: o.user }],
+        messages: o.partial
+          ? [
+              { role: 'user', content: o.user },
+              { role: 'assistant', content: o.partial },
+              { role: 'user', content: 'Отговорът ти се прекъсна. Продължи точно от мястото, където спря, без да повтаряш написаното и без въведение.' },
+            ]
+          : [{ role: 'user', content: o.user }],
       }),
     })
   } catch (e) {
@@ -167,7 +175,7 @@ export async function callClaude(o: CallOptions): Promise<{ text: string; usage:
         usage.input = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0)
       } else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
         text += ev.delta.text
-        o.onText?.(text)
+        o.onText?.((o.partial ?? '') + text)
       } else if (ev.type === 'message_delta') {
         usage.output = ev.usage?.output_tokens ?? usage.output
         stopReason = ev.delta?.stop_reason ?? stopReason
@@ -177,4 +185,18 @@ export async function callClaude(o: CallOptions): Promise<{ text: string; usage:
     }
   }
   return { text, usage, stopReason }
+}
+
+/** Calls Claude and, if the answer hits the length limit, asks it to continue (up to `rounds` times). */
+export async function callClaudeWhole(o: CallOptions, rounds = 2): Promise<{ text: string; usage: Usage; stopReason: string }> {
+  let r = await callClaude(o)
+  let text = r.text
+  const usage = { ...r.usage }
+  for (let i = 0; i < rounds && r.stopReason === 'max_tokens'; i++) {
+    r = await callClaude({ ...o, partial: text })
+    text += r.text
+    usage.input += r.usage.input
+    usage.output += r.usage.output
+  }
+  return { text, usage, stopReason: r.stopReason }
 }

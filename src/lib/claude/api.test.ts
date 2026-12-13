@@ -59,3 +59,32 @@ describe('callClaude', () => {
     expect(cost({ input: 2500, output: 700 }, 'claude-haiku-5-5')).toBeCloseTo(0.0006, 5)
   })
 })
+
+describe('cut-off answers', () => {
+  it('asks Claude to continue and joins the parts', async () => {
+    const { callClaudeWhole } = await import('./api')
+    const bodies: { max_tokens: number; messages: { role: string; content: string }[] }[] = []
+    const parts = [
+      { text: 'Първа част, ', stop: 'max_tokens', out: 8000 },
+      { text: 'втора част.\n```игра\n{"round":2}\n```', stop: 'end_turn', out: 40 },
+    ]
+    const fetchImpl = (async (_u: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(init!.body as string))
+      const p = parts[bodies.length - 1]
+      return sse([
+        { type: 'message_start', message: { usage: { input_tokens: 100 } } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: p.text } },
+        { type: 'message_delta', delta: { stop_reason: p.stop }, usage: { output_tokens: p.out } },
+      ])
+    }) as typeof fetch
+    const seen: string[] = []
+    const r = await callClaudeWhole({ key: 'k', model: 'claude-sonnet-5-5', system: 's', user: 'u', onText: (t) => seen.push(t), fetchImpl })
+    expect(r.text).toBe('Първа част, втора част.\n```игра\n{"round":2}\n```')
+    expect(r.stopReason).toBe('end_turn')
+    expect(r.usage).toEqual({ input: 200, output: 8040 })
+    expect(bodies[0].max_tokens).toBe(8000)
+    expect(bodies[1].messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user'])
+    expect(bodies[1].messages[1].content).toBe('Първа част, ')
+    expect(seen.at(-1)).toBe(r.text)
+  })
+})

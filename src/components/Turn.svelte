@@ -3,7 +3,7 @@
   import { tick, untrack } from 'svelte'
   import { app } from '../lib/app.svelte'
   import { appendJournal, applyChanges, describe, extractChanges } from '../lib/claude/apply'
-  import { addSpent, ApiError, callClaude, cost, loadSettings, spent } from '../lib/claude/api'
+  import { addSpent, ApiError, callClaude, callClaudeWhole, cost, loadSettings, spent } from '../lib/claude/api'
   import { buildPrompt, buildPromptParts, estimateTokens, JOURNAL_PATH, journalTail, relevantNotes, sceneOf, soloNote } from '../lib/claude/prompt'
   import ApiSettings from './ApiSettings.svelte'
   import { applySession, buildSessionPrompt, entriesSinceMark, extractSession, markSessionEnd, sessionNumber } from '../lib/claude/session'
@@ -94,7 +94,7 @@
     streaming = { player: action.trim(), text: '' }
     scrollDown()
     try {
-      const r = await callClaude({
+      const r = await callClaudeWhole({
         key: api.key,
         model: api.model,
         system: parts.system,
@@ -110,7 +110,7 @@
       lastCost = usd
       monthly = spent()
       reply = r.text
-      if (r.stopReason === 'max_tokens') err = 'Отговорът беше отрязан, защото е твърде дълъг. Може да липсват промени по масата.'
+      if (r.stopReason === 'max_tokens') err = 'Отговорът остана отрязан и след продължението. Може да липсват промени по масата; помоли ДМ-а за по-кратък отговор.'
       await addReply()
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') err = 'Спряно.'
@@ -229,7 +229,7 @@
     summarizing = true
     sessionMsg = ''
     try {
-      const r = await callClaude({ key: api.key, model: api.model, system: 'Ти водиш дневника на соло кампания по D&D. Отговаряй на български.', user: sessionPrompt, maxTokens: 4000 })
+      const r = await callClaudeWhole({ key: api.key, model: api.model, system: 'Ти водиш дневника на соло кампания по D&D. Отговаряй на български.', user: sessionPrompt })
       addSpent(cost(r.usage, api.model))
       monthly = spent()
       sessionReply = r.text
