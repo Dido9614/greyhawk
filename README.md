@@ -28,7 +28,7 @@ npm run build      # статичен сайт в dist/
 За локален преглед без избор на папка: сложи примерни файлове в `demo-vault/` (не се качва в git) с `manifest.json` (масив от пътища) и отвори `http://localhost:5173/?demo`.
 
 ## Публикуване
-GitHub → Settings → Pages → Source: **GitHub Actions**. Всяко качване в `main` проверява типовете, пуска тестовете и публикува `dist/`.
+GitHub → Settings → Pages → Source: **Deploy from a branch**, клон **gh-pages**, папка **/ (root)**. Всяко качване в `main` проверява типовете, пуска тестовете, компилира и качва `dist/` в клона `gh-pages`.
 
 ## План
 1. ✅ Справочник от трезора
