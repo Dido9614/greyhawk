@@ -25,6 +25,13 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+      - name: Keep the previous builds' assets
+        # A browser that cached the old index.html still finds its scripts after a deploy.
+        run: |
+          git clone -q --depth 1 -b gh-pages "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" old || exit 0
+          mkdir -p dist/assets
+          cp -n old/assets/* dist/assets/ 2>/dev/null || true
+          rm -rf old
       - name: Push dist/ to the gh-pages branch
         run: |
           cd dist
