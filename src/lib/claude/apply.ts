@@ -7,6 +7,8 @@ export interface Changes {
   add?: Partial<Token>[]
   remove?: string[]
   round?: number
+  init?: Record<string, number>
+  turn?: string | null
   log?: string[]
   journal?: string
 }
@@ -61,6 +63,14 @@ export function describe(game: GameState, c: Changes): string[] {
     out.push(cur ? `Маха се: ${cur.name}` : `Няма жетон „${id}“ за махане`)
   }
   if (isNum(c.round) && c.round !== game.battle.round) out.push(`Рунд ${game.battle.round} → ${c.round}`)
+  for (const [id, v] of Object.entries(c.init ?? {})) {
+    const cur = game.battle.tokens.find((k) => k.id === id) ?? (c.add ?? []).find((a) => a.id === id)
+    out.push(cur ? `Инициатива на ${cur.name}: ${v}` : `Няма жетон „${id}“ за инициатива`)
+  }
+  if (typeof c.turn === 'string' && c.turn !== game.battle.turn) {
+    const cur = game.battle.tokens.find((k) => k.id === c.turn) ?? (c.add ?? []).find((a) => a.id === c.turn)
+    out.push(cur ? `На ход: ${cur.name}` : `Няма жетон „${c.turn}“ за ход`)
+  }
   if (typeof c.journal === 'string' && c.journal.trim()) out.push('Запис в хрониката')
   return out
 }
@@ -117,6 +127,15 @@ export function applyChanges(game: GameState, c: Changes) {
   if (isNum(c.round) && c.round >= 1 && c.round !== game.battle.round) {
     game.battle.round = Math.round(c.round)
     for (const t of game.battle.tokens) t.moved = 0
+  }
+  for (const [id, v] of Object.entries(c.init ?? {})) {
+    const t = game.battle.tokens.find((k) => k.id === id)
+    if (t && isNum(v)) t.init = Math.round(v)
+  }
+  if (typeof c.turn === 'string' && game.battle.tokens.some((k) => k.id === c.turn) && c.turn !== game.battle.turn) {
+    game.battle.turn = c.turn
+    const t = game.battle.tokens.find((k) => k.id === c.turn)!
+    t.moved = 0
   }
   for (const line of c.log ?? []) if (typeof line === 'string' && line.trim()) addLog(game, line.trim())
 }

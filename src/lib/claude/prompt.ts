@@ -1,4 +1,4 @@
-import { feet, mapFeet, type GameState, type Token } from '../game/state'
+import { feet, initiativeOrder, mapFeet, type GameState, type Token } from '../game/state'
 import type { ParsedNote } from '../vault/parse'
 import type { Vault } from '../vault/vault'
 
@@ -103,6 +103,11 @@ export function tableSummary(game: GameState): string {
   const map = b.map ? b.map.split('/').pop()!.replace(/\.\w+$/, '') : 'празна мрежа'
   const lines = [`Карта: ${map} · квадрат = ${ft} фута · рунд ${b.round}`]
   if (b.tokens.length) lines.push(...b.tokens.map((t) => tokenLine(t, hero, ft)))
+  const order = initiativeOrder(game)
+  if (order.length) {
+    const cur = order.find((t) => t.id === b.turn)
+    lines.push(`Инициатива: ${order.map((t) => `${t.name} ${t.init}`).join(' → ')}${cur ? ` · на ход е ${cur.name}` : ''}`)
+  }
   if (b.areas.length) lines.push('Зони: ' + b.areas.map((a) => `${a.label || a.shape} ${a.size} ф. при (${a.cx.toFixed(1)},${a.cy.toFixed(1)})`).join('; '))
   return lines.join('\n')
 }
@@ -127,6 +132,8 @@ export const SCHEMA = `{
   "add": [ { "id": "kultist-2", "name": "Култист", "kind": "foe", "x": 3, "y": 2, "hp": 9, "maxHp": 9, "speed": 30 } ],
   "remove": ["<id>"],
   "round": 6,
+  "init": { "<id>": 14 },
+  "turn": "<id на този, който е на ход след твоя отговор>",
   "log": ["кратък ред за дневника на масата"],
   "journal": "2–4 изречения за хрониката: какво се случи в този ход"
 }`

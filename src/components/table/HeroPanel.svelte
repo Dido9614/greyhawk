@@ -2,7 +2,7 @@
   import { addLog, damageHero, rest, setHeroHp } from '../../lib/game/state'
   import type { GameStore } from '../../lib/game/store.svelte'
 
-  let { store }: { store: GameStore } = $props()
+  let { store, onimport }: { store: GameStore; onimport?: () => void } = $props()
   const h = $derived(store.game.hero)
 
   let amount = $state<number | null>(null)
@@ -62,6 +62,7 @@
     <h2>{h.name}</h2>
     <span class="ac" title="Клас на бронята">AC {h.ac}</span>
     <span class="sp" title="Скорост">{h.speed} ф.</span>
+    {#if onimport}<button class="sp ddb" onclick={onimport} title="Внеси HP, AC и ресурсите от D&D Beyond">D&D Beyond</button>{/if}
   </header>
 
   <div class="hpline">
@@ -108,6 +109,7 @@
   .hero { display: grid; gap: 10px; }
   header { display: flex; align-items: baseline; gap: 10px; }
   h2 { font: 700 22px var(--sc); color: var(--gold); margin: 0; flex: 1; }
+  .ddb { border: 1px solid #6b5426; color: var(--gold); cursor: pointer; }
   .ac, .sp { font-size: 13px; padding: 2px 8px; border-radius: 999px; background: var(--bg-3); color: var(--ink-2); }
   .bar { position: relative; height: 30px; border-radius: 8px; background: #2b1d1d; overflow: hidden; }
   .bar i { position: absolute; inset: 0 auto 0 0; transition: width .2s; }

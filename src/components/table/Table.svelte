@@ -1,9 +1,11 @@
 <script lang="ts">
   import { app } from '../../lib/app.svelte'
-  import { emptyGame, nextRound, SAVE_PATH, setMap, type AreaShape } from '../../lib/game/state'
+  import { emptyGame, fogOf, nextRound, SAVE_PATH, setFog, setMap, type AreaShape } from '../../lib/game/state'
   import MapPicker from '../MapPicker.svelte'
   import BattleMap, { type Tool } from './BattleMap.svelte'
   import HeroPanel from './HeroPanel.svelte'
+  import InitiativePanel from './InitiativePanel.svelte'
+  import DdbImport from './DdbImport.svelte'
   import TokenList from './TokenList.svelte'
 
   const store = $derived(app.game)
@@ -16,8 +18,22 @@
   let areaSize = $state(20)
   let map: BattleMap | undefined = $state()
   let side = $state(true)
+  let fogMode = $state<'r' | 'h'>('r')
+  let peek = $state(true)
+  let importing = $state(false)
+  const fog = $derived(store ? fogOf(store.game, store.game.battle.map) : null)
+  function fogSet(on: boolean, reveal?: boolean) {
+    if (!store) return
+    const map = store.game.battle.map
+    setFog(store.game, map, reveal === undefined ? { on } : { on, ops: reveal ? [['r', -2000, -2000, 5000, 5000]] : [] })
+    store.changed()
+  }
+  function center(id: string) {
+    const t = store?.game.battle.tokens.find((k) => k.id === id)
+    if (t) map?.centerOn(t)
+  }
 
-  const TOOLS: [Tool, string][] = [['move', 'Местене'], ['ruler', 'Линийка'], ['area', 'Зона'], ['grid', 'Мрежа']]
+  const TOOLS: [Tool, string][] = [['move', 'Местене'], ['ruler', 'Линийка'], ['area', 'Зона'], ['fog', 'Мъгла'], ['grid', 'Мрежа']]
   const SHAPES: [AreaShape, string][] = [['circle', 'Кръг (радиус)'], ['cube', 'Куб'], ['cone', 'Конус'], ['line', 'Линия']]
 
   function pickMap(p: string | null) {
@@ -52,6 +68,10 @@
   const SHAPE_NAME: Record<AreaShape, string> = { circle: 'Кръг', cube: 'Куб', cone: 'Конус', line: 'Линия' }
 </script>
 
+{#if importing && store}
+  <DdbImport {store} onclose={() => (importing = false)} />
+{/if}
+
 {#if picking && store}
   <MapPicker current={store.game.battle.map} onpick={pickMap} onclose={() => (picking = false)} />
 {/if}
@@ -74,6 +94,16 @@
       <div class="seg" role="group" aria-label="Инструмент">
         {#each TOOLS as [k, label] (k)}<button class:on={tool === k} onclick={() => (tool = tool === k && k === 'grid' ? 'move' : k)}>{label}</button>{/each}
       </div>
+      {#if tool === 'fog' && fog}
+        <div class="seg" role="group" aria-label="Мъгла">
+          <button class:on={fogMode === 'r'} onclick={() => (fogMode = 'r')}>Разкрий</button>
+          <button class:on={fogMode === 'h'} onclick={() => (fogMode = 'h')}>Скрий</button>
+        </div>
+        <button class="btn" onclick={() => fogSet(true, true)}>Разкрий всичко</button>
+        <button class="btn" onclick={() => fogSet(true, false)}>Скрий всичко</button>
+        <button class="btn" onclick={() => fogSet(!fog.on)}>{fog.on ? 'Изключи мъглата' : 'Включи мъглата'}</button>
+        <label class="sz"><input type="checkbox" bind:checked={peek} /> надникни под нея</label>
+      {/if}
       {#if tool === 'area'}
         <select bind:value={areaShape} aria-label="Форма">{#each SHAPES as [k, l]}<option value={k}>{l}</option>{/each}</select>
         <label class="sz"><input type="number" min="5" step="5" bind:value={areaSize} aria-label="Размер" /> ф.</label>
@@ -92,12 +122,13 @@
     {#if store.message}<div class="msg" role="status">{store.message} <button onclick={() => (store.message = '')} aria-label="Затвори">✕</button></div>{/if}
 
     <div class="map">
-      <BattleMap bind:this={map} {store} {tool} bind:selected {areaShape} {areaSize} />
+      <BattleMap bind:this={map} {store} {tool} bind:selected {areaShape} {areaSize} {fogMode} {peek} />
     </div>
 
     {#if side}
       <aside>
-        <HeroPanel {store} />
+        <HeroPanel {store} onimport={() => (importing = true)} />
+        <InitiativePanel {store} oncenter={center} />
         <TokenList {store} bind:selected oncenter={(t) => map?.centerOn(t)} spawnCell={() => map?.visibleCenterCell() ?? [0, 0]} />
         {#if store.game.battle.areas.length}
           <section>
@@ -129,7 +160,8 @@
   .bar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; background: var(--bg-2); border-bottom: 1px solid var(--line); }
   .mapbtn { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bar select, .sz input { min-height: 38px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 0 8px; max-width: 260px; }
-  .sz input { width: 64px; }
+  .sz input[type=number] { width: 64px; }
+  .sz { display: flex; gap: 6px; align-items: center; }
   .sz { font-size: 14px; color: var(--ink-2); }
   .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .seg button { min-height: 38px; padding: 0 12px; background: var(--bg-3); border: 0; border-right: 1px solid var(--line); }

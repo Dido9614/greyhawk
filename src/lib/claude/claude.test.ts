@@ -147,3 +147,18 @@ describe('apply', () => {
     expect(journalTail(second, 1)).toContain('Второ.')
   })
 })
+
+describe('initiative in prompt and replies', () => {
+  it('shows the order and applies init and turn', () => {
+    const g = game()
+    g.battle.tokens[0].init = 15
+    g.battle.tokens[1].init = 9
+    g.battle.turn = 'balmond'
+    expect(tableSummary(g)).toContain('Инициатива: Балмонд 15 → Вериса 9 · на ход е Балмонд')
+    const c = extractChanges('```игра\n{"add":[{"id":"g","name":"Гоблин","x":1,"y":1,"hp":7}],"init":{"g":12},"turn":"verisa"}\n```').changes!
+    expect(describeChanges(g, c)).toEqual(['Нов жетон: Гоблин в (1,1)', 'Инициатива на Гоблин: 12', 'На ход: Вериса'])
+    applyChanges(g, c)
+    expect(g.battle.tokens.find((t) => t.id === 'g')?.init).toBe(12)
+    expect(g.battle.turn).toBe('verisa')
+  })
+})

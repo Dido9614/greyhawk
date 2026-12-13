@@ -1,14 +1,14 @@
 <script module lang="ts">
-  export type Tool = 'move' | 'ruler' | 'area' | 'grid'
+  export type Tool = 'move' | 'ruler' | 'area' | 'grid' | 'fog'
 </script>
 
 <script lang="ts">
   import { app } from '../../lib/app.svelte'
   import { estimateGrid, grayFromImage } from '../../lib/game/grid'
-  import { feet, moveToken, type Area, type AreaShape, type Calibration, type Token } from '../../lib/game/state'
+  import { feet, fogOf, fogRect, moveToken, type Area, type AreaShape, type Calibration, type Token } from '../../lib/game/state'
   import type { GameStore } from '../../lib/game/store.svelte'
 
-  let { store, tool, selected = $bindable(), areaShape, areaSize }: { store: GameStore; tool: Tool; selected: string | null; areaShape: AreaShape; areaSize: number } = $props()
+  let { store, tool, selected = $bindable(), areaShape, areaSize, fogMode = 'r', peek = false }: { store: GameStore; tool: Tool; selected: string | null; areaShape: AreaShape; areaSize: number; fogMode?: 'r' | 'h'; peek?: boolean } = $props()
 
   const COLORS: Record<string, string> = { pc: '#4f9cf0', foe: '#d94a3d', ally: '#4fb07c', npc: '#c9a24a' }
   const BLANK = { w: 2100, h: 1400 }
@@ -103,6 +103,8 @@
   let pan: { x: number; y: number; vx: number; vy: number } | null = null
   let ruler = $state<{ a: [number, number]; b: [number, number] } | null>(null)
   let draft = $state<{ o: [number, number]; p: [number, number] } | null>(null)
+  let fogDrag = $state<{ a: [number, number]; b: [number, number] } | null>(null)
+  const fog = $derived(fogOf(g, mapPath))
   let tip = $state<{ x: number; y: number; text: string } | null>(null)
 
   function showTip(e: PointerEvent, text: string) {
@@ -157,6 +159,11 @@
       draft = { o: p, p }
       return
     }
+    if (tool === 'fog') {
+      const c = pxCell(...p)
+      fogDrag = { a: c, b: c }
+      return
+    }
     pan = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y }
   }
   function move(e: PointerEvent) {
@@ -168,10 +175,18 @@
     } else if (draft) {
       draft.p = toStage(e)
       showTip(e, `${areaSize} фута`)
+    } else if (fogDrag) {
+      fogDrag.b = pxCell(...toStage(e))
     }
   }
   function up() {
     pan = null
+    if (fogDrag) {
+      const { a, b } = fogDrag
+      fogDrag = null
+      fogRect(store.game, mapPath, fogMode, a[0], a[1], b[0], b[1])
+      store.changed()
+    }
     if (ruler) ruler = null
     if (draft) {
       const { o, p } = draft
@@ -248,7 +263,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="vp" class:cross={tool === 'ruler' || tool === 'area'} bind:this={vp} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onwheel={wheel}>
+<div class="vp" class:cross={tool === 'ruler' || tool === 'area' || tool === 'fog'} bind:this={vp} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onwheel={wheel}>
   <div class="stage" style="width:{size.w}px;height:{size.h}px;transform:translate({view.x}px,{view.y}px) scale({view.s})">
     {#if url}<img src={url} alt="" draggable="false" />{:else}<div class="blank"></div>{/if}
     {#if showGrid}
@@ -284,6 +299,7 @@
       <div
         class="tok"
         class:sel={selected === t.id}
+        class:turn={g.battle.turn === t.id}
         class:down={t.hp <= 0}
         class:hid={t.hidden}
         role="button"
@@ -296,11 +312,32 @@
         onkeydown={(e) => tokenKey(e, t)}
       >
         {t.name.trim().slice(0, 2)}
+        {#if typeof t.init === 'number'}<span class="ini">{t.init}</span>{/if}
         <span class="hp"><i style="width:{Math.max(0, Math.min(1, t.hp / Math.max(1, t.maxHp))) * 100}%;background:{t.hp / t.maxHp > 0.5 ? '#4fb07c' : t.hp / t.maxHp > 0.25 ? '#e0b040' : '#d94a3d'}"></i></span>
         <span class="nm" style="font-size:{Math.max(10, cal.grid * 0.2)}px">{t.name}</span>
       </div>
     {/each}
   </div>
+  {#if fog.on || fogDrag}
+    <svg class="fog" width={size.w} height={size.h} viewBox="0 0 {size.w} {size.h}" style="transform:translate({view.x}px,{view.y}px) scale({view.s})">
+      <defs>
+        <mask id="fogmask">
+          <rect x="0" y="0" width={size.w} height={size.h} fill="white" />
+          {#each fog.ops as [m, x, y, w, h], i (i)}
+            {@const [px, py] = cellPx(x, y)}
+            <rect x={px} y={py} width={w * cal.grid} height={h * cal.grid} fill={m === 'r' ? 'black' : 'white'} />
+          {/each}
+        </mask>
+      </defs>
+      {#if fog.on}<rect x="0" y="0" width={size.w} height={size.h} fill="#08080b" opacity={peek ? 0.55 : 0.97} mask="url(#fogmask)" />{/if}
+      {#if fogDrag}
+        {@const x = Math.min(fogDrag.a[0], fogDrag.b[0])}
+        {@const y = Math.min(fogDrag.a[1], fogDrag.b[1])}
+        {@const [px, py] = cellPx(x, y)}
+        <rect class="fogsel" class:hide={fogMode === 'h'} x={px} y={py} width={(Math.abs(fogDrag.a[0] - fogDrag.b[0]) + 1) * cal.grid} height={(Math.abs(fogDrag.a[1] - fogDrag.b[1]) + 1) * cal.grid} style="stroke-width:{cal.grid * 0.06}" />
+      {/if}
+    </svg>
+  {/if}
   {#if tip}<div class="tip" style="left:{tip.x}px;top:{tip.y}px">{tip.text}</div>{/if}
   {#if detecting}<div class="note">Търся мрежата на картата…</div>{/if}
 
@@ -343,6 +380,11 @@
   .ruler { stroke: var(--gold); stroke-dasharray: 10 8; stroke-linecap: round; }
   .tok { position: absolute; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; cursor: grab; touch-action: none; user-select: none; box-shadow: 0 0 0 3px rgba(0,0,0,.6); }
   .tok.sel { box-shadow: 0 0 0 3px var(--gold), 0 0 18px var(--gold); }
+  .tok.turn { box-shadow: 0 0 0 4px #fff, 0 0 0 7px var(--ember), 0 0 24px var(--ember); }
+  .ini { position: absolute; top: -6px; right: -6px; min-width: 22px; height: 22px; padding: 0 4px; border-radius: 11px; background: #111; border: 1px solid var(--gold); color: var(--gold); font-size: 12px; display: grid; place-items: center; }
+  .fog { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; overflow: visible; }
+  .fogsel { fill: rgba(127,178,232,.18); stroke: var(--blue); stroke-dasharray: 8 6; }
+  .fogsel.hide { fill: rgba(0,0,0,.4); stroke: #888; }
   .tok.down { filter: grayscale(1) brightness(.6); }
   .tok.hid { opacity: .45; }
   .hp { position: absolute; left: 8%; right: 8%; bottom: -3px; height: 5px; background: #000; border-radius: 3px; overflow: hidden; }

@@ -3,6 +3,7 @@
   import { app } from '../lib/app.svelte'
   import { appendJournal, applyChanges, describe, extractChanges } from '../lib/claude/apply'
   import { buildPrompt, estimateTokens, JOURNAL_PATH, journalTail, relevantNotes, sceneOf, soloNote } from '../lib/claude/prompt'
+  import { applySession, buildSessionPrompt, entriesSinceMark, extractSession, markSessionEnd, sessionNumber } from '../lib/claude/session'
   import { noteHref } from '../lib/vault/render'
 
   const vault = $derived(app.vault!)
@@ -92,6 +93,52 @@
     }
   }
 
+  // End of session: summary prompt → reply → solo note sections updated.
+  let soloText = $state('')
+  async function loadSolo() {
+    soloText = solo ? await vault.source.readText(solo.path).catch(() => '') : ''
+  }
+  $effect(() => {
+    untrack(() => loadSolo())
+  })
+  const sessionEntries = $derived(entriesSinceMark(journal))
+  const sessionPrompt = $derived(store && soloText ? buildSessionPrompt(soloText, journal, store.game) : '')
+  let sessionCopied = $state(false)
+  let sessionReply = $state('')
+  const sessionParsed = $derived(sessionReply.trim() ? extractSession(sessionReply) : null)
+  const sessionPreview = $derived(sessionParsed?.update && soloText ? applySession(soloText, sessionParsed.update) : null)
+  let sessionDone = $state('')
+
+  async function copySession() {
+    try {
+      await navigator.clipboard.writeText(sessionPrompt)
+      sessionCopied = true
+      setTimeout(() => (sessionCopied = false), 2000)
+    } catch {
+      sessionDone = 'Браузърът не позволи копиране. Опитай пак.'
+    }
+  }
+  async function applySessionUpdate() {
+    if (!solo || !sessionPreview) return
+    busy = true
+    try {
+      await loadSolo()
+      const fresh = applySession(soloText, sessionParsed!.update!)
+      await vault.save(solo.path, fresh.text)
+      await loadJournal()
+      const next = markSessionEnd(journal, sessionNumber(soloText))
+      await vault.save(JOURNAL_PATH, next)
+      journal = next
+      soloText = fresh.text
+      sessionDone = 'Дневникът е обновен: ' + fresh.changed.join(', ') + '.'
+      sessionReply = ''
+    } catch (e) {
+      sessionDone = 'Не се записа: ' + ((e as Error)?.message ?? e)
+    } finally {
+      busy = false
+    }
+  }
+
   function editScene(v: string) {
     if (!store) return
     store.game.scene = v
@@ -167,6 +214,28 @@
           <a href={noteHref(JOURNAL_PATH)}>Цялата хроника</a>
         {:else}
           <p class="muted">Празна е. Записите от отговорите на ДМ отиват в <code>{JOURNAL_PATH}</code>.</p>
+        {/if}
+      </section>
+
+      <section class="card">
+        <h2>3. Край на сесията</h2>
+        {#if !solo}
+          <p class="muted">Няма соло дневник (бележка, чието име започва със „Соло“).</p>
+        {:else}
+          <p class="muted">Claude обобщава хрониката от тази сесия и обновява <a href={noteHref(solo.path)}>{solo.title}</a>: текущо състояние, NPC-та, тайни и ходове на злото, плюс нова точка в „Какво се случи“.</p>
+          <p>{sessionEntries ? `Записи от тази сесия: ${(sessionEntries.match(/^### /gm) ?? []).length}.` : 'Още няма записи в хрониката от тази сесия.'}</p>
+          <div class="acts">
+            <button class="btn primary" onclick={copySession} disabled={!sessionEntries}>{sessionCopied ? 'Копирано' : 'Копирай подкана за обобщение'}</button>
+            <span class="size">≈ {estimateTokens(sessionPrompt).toLocaleString('bg-BG')} токена</span>
+          </div>
+          <textarea rows="6" bind:value={sessionReply} placeholder="Постави отговора на Claude с блока ```соло"></textarea>
+          {#if sessionParsed?.error}<p class="err" role="alert">{sessionParsed.error}</p>{/if}
+          {#if sessionPreview}
+            <h3>Ще се обнови</h3>
+            <ul class="changes">{#each sessionPreview.changed as c (c)}<li>{c}</li>{/each}</ul>
+            <button class="btn primary" onclick={applySessionUpdate} disabled={busy}>Обнови дневника и започни нова сесия</button>
+          {/if}
+          {#if sessionDone}<p class="ok" role="status">{sessionDone}</p>{/if}
         {/if}
       </section>
     </div>

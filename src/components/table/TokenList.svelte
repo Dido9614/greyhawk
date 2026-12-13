@@ -48,6 +48,7 @@
   let maxHp = $state(10)
   let speed = $state(30)
   let count = $state(1)
+  let initBonus = $state(0)
   let err = $state('')
 
   function add(e: SubmitEvent) {
@@ -63,7 +64,7 @@
     for (let i = 0; i < many; i++) {
       const nm = many > 1 ? `${n} ${i + 1}` : n
       const id = newTokenId(store.game, nm)
-      store.game.battle.tokens.push({ id, name: nm, kind, x: cx + i, y: cy, size, hp: maxHp, maxHp, speed, moved: 0, cond: '', color: COLORS[kind] })
+      store.game.battle.tokens.push({ id, name: nm, kind, x: cx + i, y: cy, size, hp: maxHp, maxHp, speed, moved: 0, cond: '', color: COLORS[kind], ...(initBonus ? { initBonus } : {}) })
       selected = id
     }
     addLog(store.game, many > 1 ? `${many} × ${n} се появяват` : `${n} се появява`)
@@ -106,6 +107,7 @@
     <label>HP <input type="number" min="1" bind:value={maxHp} /></label>
     <label>Скорост <input type="number" min="0" step="5" bind:value={speed} /></label>
     <label>Брой <input type="number" min="1" max="12" bind:value={count} /></label>
+    <label>Бонус иниц. <input type="number" bind:value={initBonus} /></label>
     <button class="btn primary">Добави</button>
     {#if err}<p class="err full" role="alert">{err}</p>{/if}
   </form>

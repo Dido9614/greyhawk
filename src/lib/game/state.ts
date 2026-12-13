@@ -27,6 +27,9 @@ export interface Hero {
   resources: Resource[]
   conditions: string[]
   notes: string
+  initBonus?: number
+  /** D&D Beyond character id, when the hero was imported from there. */
+  ddbId?: number
 }
 
 export interface Token {
@@ -43,6 +46,9 @@ export interface Token {
   cond: string
   hidden?: boolean
   color?: string
+  initBonus?: number
+  /** Initiative roll; tokens without one are not in the turn order. */
+  init?: number
 }
 
 export interface Area {
@@ -71,6 +77,13 @@ export interface Battle {
   areas: Area[]
 }
 
+/** Fog of war for one map: rectangles revealed ('r') or covered again ('h'), applied in order. */
+export type FogOp = ['r' | 'h', number, number, number, number]
+export interface Fog {
+  on: boolean
+  ops: FogOp[]
+}
+
 export interface LogEntry {
   t: string // ISO time
   text: string
@@ -84,6 +97,7 @@ export interface GameState {
   hero: Hero
   battle: Battle
   calib: Record<string, Calibration>
+  fog: Record<string, Fog>
   recentMaps: string[]
   log: LogEntry[]
 }
@@ -96,6 +110,7 @@ export function emptyGame(): GameState {
     hero: { name: 'Герой', hp: 10, maxHp: 10, tempHp: 0, ac: 10, speed: 30, resources: [], conditions: [], notes: '' },
     battle: { map: null, round: 1, turn: null, tokens: [], areas: [] },
     calib: {},
+    fog: {},
     recentMaps: [],
     log: [],
   }
@@ -126,6 +141,8 @@ export function parseGame(text: string): GameState {
         : [],
       conditions: Array.isArray(h.conditions) ? h.conditions.map(String) : [],
       notes: str(h.notes),
+      ...(typeof h.initBonus === 'number' ? { initBonus: h.initBonus } : {}),
+      ...(typeof h.ddbId === 'number' ? { ddbId: h.ddbId } : {}),
     },
     battle: {
       map: typeof b.map === 'string' ? b.map : null,
@@ -146,6 +163,8 @@ export function parseGame(text: string): GameState {
             cond: str(t?.cond),
             hidden: t?.hidden === true || undefined,
             color: typeof t?.color === 'string' ? t.color : undefined,
+            ...(typeof t?.initBonus === 'number' ? { initBonus: t.initBonus } : {}),
+            ...(typeof t?.init === 'number' ? { init: t.init } : {}),
           }))
         : [],
       areas: Array.isArray(b.areas)
@@ -164,6 +183,19 @@ export function parseGame(text: string): GameState {
       Object.entries((raw.calib ?? {}) as Record<string, Partial<Calibration>>)
         .filter(([, c]) => c && num(c.grid, 0) > 2)
         .map(([k, c]) => [k, { grid: num(c.grid, 70), ox: num(c.ox, 0), oy: num(c.oy, 0), ...(num(c.ft, 5) !== 5 ? { ft: num(c.ft, 5) } : {}) }]),
+    ),
+    fog: Object.fromEntries(
+      Object.entries((raw.fog ?? {}) as Record<string, Partial<Fog>>)
+        .filter(([, f]) => f && typeof f === 'object')
+        .map(([k, f]) => [
+          k,
+          {
+            on: f.on === true,
+            ops: Array.isArray(f.ops)
+              ? f.ops.filter((o): o is FogOp => Array.isArray(o) && (o[0] === 'r' || o[0] === 'h') && o.slice(1, 5).every((v) => typeof v === 'number')).slice(-500)
+              : [],
+          },
+        ]),
     ),
     recentMaps: Array.isArray(raw.recentMaps) ? raw.recentMaps.filter((x): x is string => typeof x === 'string').slice(0, 12) : [],
     log: Array.isArray(raw.log) ? raw.log.slice(-LOG_LIMIT).map((e) => ({ t: str(e?.t), text: str(e?.text) })) : [],
@@ -271,4 +303,103 @@ export function newTokenId(g: GameState, name: string): string {
   let i = 2
   while (g.battle.tokens.some((t) => t.id === id)) id = `${base}-${i++}`
   return id
+}
+
+// ---------- Initiative ----------
+
+export function d20(rng: () => number = Math.random): number {
+  return 1 + Math.floor(rng() * 20)
+}
+
+/** Tokens in initiative order (highest first; ties by bonus, then name). */
+export function initiativeOrder(g: GameState): Token[] {
+  return g.battle.tokens
+    .filter((t) => typeof t.init === 'number')
+    .sort((a, b) => b.init! - a.init! || (b.initBonus ?? 0) - (a.initBonus ?? 0) || a.name.localeCompare(b.name, 'bg'))
+}
+
+export function setInit(g: GameState, id: string, value: number | undefined) {
+  const t = g.battle.tokens.find((k) => k.id === id)
+  if (!t) return
+  if (value === undefined || !Number.isFinite(value)) delete t.init
+  else t.init = Math.round(value)
+}
+
+/** Rolls for every token that has no initiative yet, except the player's characters. */
+export function rollInitiative(g: GameState, rng: () => number = Math.random): string[] {
+  const rolled: string[] = []
+  for (const t of g.battle.tokens) {
+    if (t.kind === 'pc' || typeof t.init === 'number') continue
+    const r = d20(rng)
+    t.init = r + (t.initBonus ?? 0)
+    rolled.push(`${t.name} ${r}${t.initBonus ? (t.initBonus > 0 ? '+' : '') + t.initBonus : ''} = ${t.init}`)
+  }
+  if (rolled.length) addLog(g, 'Инициатива: ' + rolled.join(', '))
+  return rolled
+}
+
+export function startCombat(g: GameState) {
+  const order = initiativeOrder(g)
+  if (!order.length) return
+  g.battle.round = 1
+  for (const t of g.battle.tokens) t.moved = 0
+  g.battle.turn = order[0].id
+  addLog(g, `Бой! Ред: ${order.map((t) => `${t.name} (${t.init})`).join(', ')}. На ход е ${order[0].name}.`)
+}
+
+/** Passes the turn to the next token in order; a new round starts after the last one. */
+export function nextTurn(g: GameState) {
+  const order = initiativeOrder(g)
+  if (!order.length) return
+  const i = order.findIndex((t) => t.id === g.battle.turn)
+  let next = i + 1
+  if (i < 0 || next >= order.length) {
+    next = 0
+    if (i >= 0) {
+      g.battle.round += 1
+      addLog(g, `Рунд ${g.battle.round}`)
+    }
+  }
+  const t = order[next]
+  t.moved = 0
+  g.battle.turn = t.id
+  addLog(g, `На ход е ${t.name}`)
+}
+
+export function endCombat(g: GameState) {
+  for (const t of g.battle.tokens) {
+    delete t.init
+    t.moved = 0
+  }
+  g.battle.turn = null
+  addLog(g, 'Боят свърши')
+}
+
+// ---------- Fog of war ----------
+
+export function fogOf(g: GameState, map: string | null): Fog {
+  const key = map ?? ''
+  return g.fog[key] ?? { on: false, ops: [] }
+}
+
+export function setFog(g: GameState, map: string | null, f: Partial<Fog>) {
+  const key = map ?? ''
+  const cur = fogOf(g, map)
+  g.fog[key] = { on: f.on ?? cur.on, ops: f.ops ?? cur.ops }
+}
+
+/** Adds a reveal or hide rectangle (in grid cells). A full-map op clears the history before it. */
+export function fogRect(g: GameState, map: string | null, mode: 'r' | 'h', x0: number, y0: number, x1: number, y1: number) {
+  const f = fogOf(g, map)
+  const x = Math.min(x0, x1), y = Math.min(y0, y1)
+  const op: FogOp = [mode, x, y, Math.abs(x1 - x0) + 1, Math.abs(y1 - y0) + 1]
+  setFog(g, map, { on: true, ops: [...f.ops, op].slice(-500) })
+}
+
+/** True when the cell is uncovered after all ops. */
+export function isRevealed(f: Fog, x: number, y: number): boolean {
+  if (!f.on) return true
+  let shown = false
+  for (const [m, rx, ry, w, h] of f.ops) if (x >= rx && x < rx + w && y >= ry && y < ry + h) shown = m === 'r'
+  return shown
 }
