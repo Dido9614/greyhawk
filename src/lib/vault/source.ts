@@ -11,6 +11,8 @@ export interface VaultSource {
   readText(path: string): Promise<string>
   readBlob(path: string): Promise<Blob>
   writeText(path: string, text: string): Promise<void>
+  /** Size and modification time, or null when the file does not exist. */
+  stat(path: string): Promise<{ size: number; modified: number } | null>
 }
 
 /** Folders that are never indexed. */
@@ -65,6 +67,15 @@ export class FsaSource implements VaultSource {
     return (await this.fileHandle(path)).getFile()
   }
 
+  async stat(path: string) {
+    try {
+      const f = await (await this.fileHandle(path)).getFile()
+      return { size: f.size, modified: f.lastModified }
+    } catch {
+      return null
+    }
+  }
+
   async writeText(path: string, text: string) {
     const h = await this.fileHandle(path, true)
     const w = await h.createWritable()
@@ -75,10 +86,24 @@ export class FsaSource implements VaultSource {
 
 /** In-memory vault, used by tests and the demo. */
 export class MemorySource implements VaultSource {
+  private times = new Map<string, number>()
+
   constructor(
     public name: string,
     private files: Map<string, string | Blob>,
   ) {}
+
+  async stat(path: string) {
+    const f = this.files.get(path)
+    if (f === undefined) return null
+    return { size: typeof f === 'string' ? f.length : f.size, modified: this.times.get(path) ?? 0 }
+  }
+
+  /** Test helper: simulates someone else editing the file. */
+  touch(path: string, text: string, modified = Date.now()) {
+    this.files.set(path, text)
+    this.times.set(path, modified)
+  }
 
   async list() {
     return [...this.files.keys()]
@@ -100,5 +125,6 @@ export class MemorySource implements VaultSource {
 
   async writeText(path: string, text: string) {
     this.files.set(path, text)
+    this.times.set(path, Math.max(Date.now(), (this.times.get(path) ?? 0) + 1))
   }
 }

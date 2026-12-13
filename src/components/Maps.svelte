@@ -1,16 +1,17 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { app } from '../lib/app.svelte'
 
   const vault = $derived(app.vault!)
   let q = $state('')
-  let onlyMaps = $state(true)
-
-  const imgs = $derived(
-    vault
-      .images()
-      .filter((f) => !onlyMaps || /map|карт|атлас/i.test(f.path))
-      .filter((f) => !q.trim() || f.path.toLowerCase().includes(q.trim().toLowerCase())),
-  )
+  const all = $derived(vault.images())
+  const folders = $derived([...new Set(all.map((f) => f.path.slice(0, f.path.lastIndexOf('/'))))].sort((a, b) => a.localeCompare(b, 'bg', { numeric: true })))
+  let folder = $state(untrack(() => (vault.images().some((f) => f.path.startsWith('_Система/Assets/Maps/')) ? '_Система/Assets/Maps' : '')))
+  let limit = $state(120)
+  const imgs = $derived.by(() => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean)
+    return all.filter((f) => (!folder || f.path.startsWith(folder + '/')) && words.every((w) => f.path.toLowerCase().includes(w)))
+  })
   const nameOf = (p: string) => p.split('/').pop()!.replace(/\.\w+$/, '').replace(/^~/, '')
 
   function lazy(img: HTMLImageElement, path: string) {
@@ -56,23 +57,28 @@
   <header>
     <h1>Карти</h1>
     <input type="search" bind:value={q} placeholder="Хомлет, манастир, пещера…" aria-label="Филтър" />
-    <label><input type="checkbox" bind:checked={onlyMaps} /> само папките с карти</label>
+    <select bind:value={folder} aria-label="Папка" onchange={() => (limit = 120)}>
+      <option value="">Всички папки ({all.length})</option>
+      {#each folders as f (f)}<option value={f}>{f.replace(/^_Система\/Assets\/(Images\/)?/, '')}</option>{/each}
+    </select>
     <span class="muted">{imgs.length} изображения</span>
   </header>
   <div class="grid">
-    {#each imgs as f (f.path)}
+    {#each imgs.slice(0, limit) as f (f.path)}
       <button class="tile" onclick={() => show(f.path)}>
         <img use:lazy={f.path} alt={nameOf(f.path)} />
         <span>{nameOf(f.path)}</span>
       </button>
     {/each}
   </div>
+  {#if imgs.length > limit}<button class="btn more" onclick={() => (limit += 120)}>Покажи още ({imgs.length - limit})</button>{/if}
 </div>
 
 {#if open}
   <div class="lb" role="dialog" aria-modal="true" aria-label={nameOf(open)}>
     <div class="bar">
       <b>{nameOf(open)}</b>
+      <button class="btn primary" onclick={() => open && app.useMap(open)}>На масата</button>
       <button class="btn" onclick={() => (view = { x: 0, y: 0, s: 1 })}>Цяла</button>
       <button class="btn" onclick={close}>Затвори</button>
     </div>
@@ -94,7 +100,8 @@
   header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 18px; }
   h1 { font: 700 36px var(--sc); color: var(--gold); margin: 0 12px 0 0; }
   header input[type=search] { min-height: 40px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; width: min(320px, 100%); }
-  label { font-size: 14px; color: var(--ink-2); display: flex; gap: 6px; align-items: center; }
+  header select { min-height: 40px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; max-width: 320px; }
+  .more { margin: 18px auto 0; display: block; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
   .tile { display: grid; gap: 6px; padding: 8px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; text-align: left; }
   .tile:hover { border-color: var(--gold); }

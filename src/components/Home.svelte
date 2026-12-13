@@ -61,7 +61,8 @@
         {#if stateLine(s.body)}<p class="state">{stateLine(s.body)}</p>{/if}
       </div>
       <div class="acts">
-        <a class="btn primary" href={noteHref(s.path)}>Отвори дневника</a>
+        <a class="btn primary" href="#/table">Към масата</a>
+        <a class="btn" href={noteHref(s.path)}>Дневник</a>
         <button class="btn" onclick={() => copyPrompt(s.path)}>{copied === s.path ? 'Копирано' : 'Копирай подкана за Claude'}</button>
       </div>
     </section>

@@ -48,7 +48,24 @@
       const src = img.getAttribute('src')
       if (!p && src && !/^(https?:|data:|blob:)/i.test(src)) p = vault.resolve(decodeURI(src), path)
       if (!p) continue
-      vault.blobUrl(p).then((u) => (img.src = u)).catch(() => img.replaceWith(Object.assign(document.createElement('span'), { className: 'unresolved', textContent: p })))
+      const imgPath = p
+      vault.blobUrl(imgPath).then((u) => (img.src = u)).catch(() => img.replaceWith(Object.assign(document.createElement('span'), { className: 'unresolved', textContent: imgPath })))
+      if (!img.parentElement?.classList.contains('img-wrap')) {
+        const wrap = document.createElement('span')
+        wrap.className = 'img-wrap'
+        img.replaceWith(wrap)
+        wrap.appendChild(img)
+        const b = document.createElement('button')
+        b.className = 'to-table'
+        b.type = 'button'
+        b.textContent = 'На масата'
+        b.title = 'Отвори като бойна карта'
+        b.addEventListener('click', (e) => {
+          e.preventDefault()
+          app.useMap(imgPath)
+        })
+        wrap.appendChild(b)
+      }
     }
     for (const a of el.querySelectorAll<HTMLAnchorElement>('a[data-vault-file]')) {
       a.addEventListener('click', async (e) => {
@@ -118,5 +135,9 @@
   .back a { color: var(--link); }
   .foot { font-size: 13px; color: var(--page-ink-2); }
   .foot a { color: var(--link); }
+  .prose :global(.img-wrap) { position: relative; display: inline-block; max-width: 100%; }
+  .prose :global(.to-table) { position: absolute; top: 8px; right: 8px; font: 700 13px var(--sans); padding: 6px 10px; border-radius: 8px; border: 0; background: rgba(20,16,10,.85); color: var(--gold); opacity: .0; transition: opacity .15s; cursor: pointer; }
+  .prose :global(.img-wrap:hover .to-table), .prose :global(.to-table:focus-visible) { opacity: 1; }
+  @media (hover: none) { .prose :global(.to-table) { opacity: 1; } }
   .missing { max-width: 600px; margin: 80px auto; text-align: center; }
 </style>

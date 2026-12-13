@@ -6,6 +6,7 @@
   import SearchPage from './components/SearchPage.svelte'
   import Sidebar from './components/Sidebar.svelte'
   import Welcome from './components/Welcome.svelte'
+  import Table from './components/table/Table.svelte'
 
   let menuOpen = $state(false)
   const title = $derived.by(() => {
@@ -13,6 +14,7 @@
     if (!app.vault) return 'Масата на ДМ-а'
     if (r.name === 'note') return (app.vault.notes.get(r.path)?.title ?? 'Бележка') + ' · Масата на ДМ-а'
     if (r.name === 'maps') return 'Карти · Масата на ДМ-а'
+    if (r.name === 'table') return 'Маса за игра · Масата на ДМ-а'
     if (r.name === 'search') return `Търсене: ${r.q} · Масата на ДМ-а`
     return 'Масата на ДМ-а'
   })
@@ -33,11 +35,13 @@
       <Sidebar onnavigate={() => (menuOpen = false)} />
     </aside>
     <button class="burger" aria-label="Меню" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>☰</button>
-    <main id="main">
+    <main id="main" class:full={app.route.name === 'table'}>
       {#if app.progress}<div class="reload">Чета трезора… {app.progress.done}/{app.progress.total}</div>{/if}
       {#key app.route}
         {#if app.route.name === 'note'}
           <NoteView path={app.route.path} heading={app.route.heading} />
+        {:else if app.route.name === 'table'}
+          <Table />
         {:else if app.route.name === 'maps'}
           <Maps />
         {:else if app.route.name === 'search'}
@@ -51,12 +55,14 @@
 {/if}
 
 <style>
-  .shell { height: 100%; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
+  .shell { height: 100%; display: grid; grid-template-columns: 300px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
   aside { background: var(--bg-2); border-right: 1px solid var(--line); overflow-y: auto; }
   .brand { display: flex; align-items: center; gap: 8px; padding: 14px 14px 0; }
   .brand a { flex: 1; font: 700 20px var(--sc); color: var(--gold); text-decoration: none; }
   .icon { background: none; border: 1px solid var(--line); border-radius: 8px; width: 36px; height: 36px; color: var(--ink-2); }
   main { overflow-y: auto; height: 100%; }
+  main.full { overflow: hidden; }
+  @media (max-width: 900px) { main.full { overflow-y: auto; } }
   .burger { display: none; }
   .reload { position: sticky; top: 0; z-index: 5; background: #3a2f1c; color: var(--gold); padding: 6px 14px; font-size: 14px; }
   @media (max-width: 860px) {

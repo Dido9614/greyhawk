@@ -48,6 +48,7 @@
 
   <div class="quick">
     <a href="#/" class:cur={app.route.name === 'home'}>Начало</a>
+    <a href="#/table" class:cur={app.route.name === 'table'}>Маса</a>
     <a href="#/maps" class:cur={app.route.name === 'maps'}>Карти</a>
   </div>
 
