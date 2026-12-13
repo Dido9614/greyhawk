@@ -113,7 +113,7 @@
         <button onclick={() => map?.fitView()}>Цяла</button>
         <button onclick={() => map?.zoom(1.25)} aria-label="Увеличи">+</button>
       </div>
-      <a class="btn turn" href="#/turn">Ход за Claude</a>
+      <a class="btn turn" href="#/turn">Към играта</a>
       <span class="round">Рунд {store.game.battle.round}</span>
       <button class="btn" onclick={round}>Нов рунд</button>
       <span class="sync" class:err={store.status === 'error'} title={store.message}>{statusText}</span>

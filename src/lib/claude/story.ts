@@ -1,0 +1,100 @@
+/**
+ * The running story of the solo game, kept as Markdown in the vault so it also reads well in Obsidian:
+ *
+ *   ## Ход 3 · 14 декември 2026 г., 00:20
+ *   > **Балмонд:** Сплашвам Вериса…
+ *
+ *   Текстът на ДМ-а…
+ */
+export const STORY_PATH = '0. DM/Соло/Разказ.md'
+
+export interface StoryTurn {
+  n: number
+  when: string
+  actor: string
+  player: string
+  dm: string
+}
+
+const HEAD_RE = /^## Ход (\d+)(?: · ([^\n]*))?$/m
+
+export function parseStory(md: string): StoryTurn[] {
+  const out: StoryTurn[] = []
+  const parts = md.split(/^(?=## Ход \d+)/m)
+  for (const part of parts) {
+    const m = HEAD_RE.exec(part)
+    if (!m || m.index !== 0) continue
+    const lines = part.slice(m[0].length).replace(/^\n+/, '').split('\n')
+    const quote: string[] = []
+    let i = 0
+    while (i < lines.length && lines[i].startsWith('>')) quote.push(lines[i++].replace(/^>\s?/, ''))
+    const q = quote.join('\n').trim()
+    const am = /^\*\*([^*]+):\*\*\s*/.exec(q)
+    out.push({
+      n: Number(m[1]),
+      when: (m[2] ?? '').trim(),
+      actor: am ? am[1].trim() : '',
+      player: am ? q.slice(am[0].length).trim() : q,
+      dm: lines.slice(i).join('\n').replace(/\n---\s*$/, '').trim(),
+    })
+  }
+  return out
+}
+
+const quoteBlock = (text: string) =>
+  text
+    .trim()
+    .split('\n')
+    .map((l) => ('> ' + l).trimEnd())
+    .join('\n')
+
+export function formatTurn(t: Omit<StoryTurn, 'when'> & { when?: Date | string }): string {
+  const when = t.when instanceof Date || t.when === undefined
+    ? (t.when ?? new Date()).toLocaleString('bg-BG', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : t.when
+  return `## Ход ${t.n} · ${when}\n${quoteBlock(`**${t.actor}:** ${t.player || '(продължава)'}`)}\n\n${t.dm.trim()}\n`
+}
+
+export function appendTurn(md: string, t: { actor: string; player: string; dm: string; when?: Date }): { text: string; n: number } {
+  const turns = parseStory(md)
+  const n = (turns.at(-1)?.n ?? 0) + 1
+  const head = md.trim() ? md.replace(/\s*$/, '\n\n') : '---\nпринадлежи:\n  - DM\n---\n# Разказ на соло играта\n\n'
+  return { text: head + formatTurn({ ...t, n }), n }
+}
+
+/** The numbered choices at the end of the DM's text ("1. …", "2) …", "**1.** …"). */
+export function extractOptions(dm: string): string[] {
+  const lines = dm.replace(/\*Промени на масата:\*[^\n]*/g, '').trim().split('\n')
+  const opts: string[] = []
+  let started = false
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim()
+    const m = /^(?:\*\*)?(\d+)[.)](?:\*\*)?\s+(.+)$/.exec(line)
+    if (m) {
+      opts.unshift(m[2].replace(/\*\*/g, '').trim())
+      started = true
+    } else if (!line && !started) continue
+    else if (started && (!line || /^[-*_]{3,}$/.test(line))) break
+    else if (started) {
+      // A wrapped option line or a lead-in like "Какво правиш?"; stop at prose.
+      if (/[?:]$/.test(line) || line.length > 0) break
+    } else if (/^(или|\*или)/i.test(line) || /нещо друго/i.test(line)) continue
+    else break
+  }
+  return opts
+}
+
+/** The last DM reply, shortened, so the next prompt keeps the thread (and what "2" means). */
+export function lastReplyContext(turns: StoryTurn[], max = 900): string {
+  const t = turns.at(-1)
+  if (!t) return ''
+  const text = t.dm.replace(/\*Промени на масата:\*[^\n]*/g, '').trim()
+  const cut = text.length > max ? '…' + text.slice(-max) : text
+  return `${t.actor ? t.actor + ': ' : ''}${t.player}\nДМ: ${cut}`
+}
+
+/** Removes the last turn (for undo). */
+export function dropLastTurn(md: string): string {
+  const i = md.search(/^## Ход \d+[^\n]*$(?![\s\S]*^## Ход \d+)/m)
+  return i < 0 ? md : md.slice(0, i).replace(/\s*$/, '\n')
+}

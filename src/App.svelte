@@ -16,7 +16,7 @@
     if (r.name === 'note') return (app.vault.notes.get(r.path)?.title ?? 'Бележка') + ' · Масата на ДМ-а'
     if (r.name === 'maps') return 'Карти · Масата на ДМ-а'
     if (r.name === 'table') return 'Маса за игра · Масата на ДМ-а'
-    if (r.name === 'turn') return 'Ход за Claude · Масата на ДМ-а'
+    if (r.name === 'turn') return 'Игра · Масата на ДМ-а'
     if (r.name === 'search') return `Търсене: ${r.q} · Масата на ДМ-а`
     return 'Масата на ДМ-а'
   })
@@ -37,7 +37,7 @@
       <Sidebar onnavigate={() => (menuOpen = false)} />
     </aside>
     <button class="burger" aria-label="Меню" aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>☰</button>
-    <main id="main" class:full={app.route.name === 'table'}>
+    <main id="main" class:full={app.route.name === 'table' || app.route.name === 'turn'}>
       {#if app.progress}<div class="reload">Чета трезора… {app.progress.done}/{app.progress.total}</div>{/if}
       {#key app.route}
         {#if app.route.name === 'note'}

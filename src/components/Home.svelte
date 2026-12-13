@@ -52,7 +52,7 @@
       <div class="acts">
         <a class="btn primary" href="#/table">Към масата</a>
         <a class="btn" href={noteHref(s.path)}>Дневник</a>
-        <a class="btn" href="#/turn">Ход за Claude</a>
+        <a class="btn" href="#/turn">Играй</a>
       </div>
     </section>
   {/each}

@@ -1,34 +1,54 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import DOMPurify from 'dompurify'
+  import { tick, untrack } from 'svelte'
   import { app } from '../lib/app.svelte'
   import { appendJournal, applyChanges, describe, extractChanges } from '../lib/claude/apply'
   import { buildPrompt, estimateTokens, JOURNAL_PATH, journalTail, relevantNotes, sceneOf, soloNote } from '../lib/claude/prompt'
   import { applySession, buildSessionPrompt, entriesSinceMark, extractSession, markSessionEnd, sessionNumber } from '../lib/claude/session'
-  import { noteHref } from '../lib/vault/render'
+  import { appendTurn, extractOptions, lastReplyContext, parseStory, STORY_PATH } from '../lib/claude/story'
+  import type { GameState } from '../lib/game/state'
+  import { createRenderer, noteHref } from '../lib/vault/render'
 
   const vault = $derived(app.vault!)
   const store = $derived(app.game)
   const solo = $derived(soloNote(vault))
+  const renderer = createRenderer()
 
-  let action = $state('')
-  let includeSecrets = $state(true)
+  // ---------- Files: story and journal ----------
+  let story = $state('')
   let journal = $state('')
-  let showPrompt = $state(false)
-  let copied = $state(false)
-
-  // Journal text (read once per visit, and again after we append to it).
-  async function loadJournal() {
-    try {
-      journal = await vault.source.readText(JOURNAL_PATH)
-    } catch {
-      journal = ''
-    }
+  const read = (p: string) => vault.source.readText(p).catch(() => '')
+  async function loadFiles() {
+    ;[story, journal] = await Promise.all([read(STORY_PATH), read(JOURNAL_PATH)])
   }
   $effect(() => {
-    untrack(() => loadJournal())
+    untrack(() => loadFiles().then(scrollDown))
   })
+  const turns = $derived(parseStory(story))
+  let shown = $state(30)
+  const visible = $derived(turns.slice(-shown))
+  const options = $derived(turns.length ? extractOptions(turns.at(-1)!.dm) : [])
 
-  // Suggested notes follow the scene and the action (debounced); the player can untick or add.
+  function html(md: string) {
+    const raw = renderer.render(md, { resolve: (t) => vault.resolve(t, STORY_PATH), titleOf: (p) => vault.notes.get(p)?.title ?? p })
+    return DOMPurify.sanitize(raw, { ADD_ATTR: ['target'], FORBID_TAGS: ['style', 'form', 'input', 'button'] })
+  }
+
+  let feed: HTMLElement | undefined = $state()
+  async function scrollDown() {
+    await tick()
+    feed?.scrollTo({ top: feed.scrollHeight })
+  }
+
+  // ---------- Composer ----------
+  let action = $state('')
+  let step = $state<'write' | 'wait'>('write')
+  let reply = $state('')
+  let err = $state('')
+  let busy = $state(false)
+  let includeSecrets = $state(true)
+
+  // Notes sent with the turn: suggested from the scene, the action and the tokens; the player can untick or add.
   let suggested = $state<string[]>([])
   let manual = $state<string[]>([])
   let off = $state<string[]>([])
@@ -37,106 +57,97 @@
     const t = setTimeout(() => (suggested = relevantNotes(vault, text, solo ? [solo.path] : [])), 300)
     return () => clearTimeout(t)
   })
-  const chosen = $derived([...new Set([...suggested, ...manual])].filter((p) => !off.includes(p) && vault.notes.has(p)))
-
+  const listed = $derived([...new Set([...suggested, ...manual])].filter((p) => vault.notes.has(p)))
+  const chosen = $derived(listed.filter((p) => !off.includes(p)))
   let q = $state('')
-  const hits = $derived(q.trim().length > 1 ? vault.find(q, 6).filter((h) => !chosen.includes(h.id)) : [])
+  const hits = $derived(q.trim().length > 1 ? vault.find(q, 6).filter((h) => !listed.includes(h.id)) : [])
 
   const prompt = $derived(
     store
-      ? buildPrompt({ game: store.game, solo, notes: chosen.map((p) => vault.notes.get(p)!), journalTail: journalTail(journal), action, includeSecrets })
+      ? buildPrompt({ game: store.game, solo, notes: chosen.map((p) => vault.notes.get(p)!), journalTail: journalTail(journal), action, includeSecrets, lastReply: lastReplyContext(turns) })
       : '',
   )
-  const tokens = $derived(estimateTokens(prompt))
 
-  async function copy() {
+  async function copyPrompt() {
+    err = ''
+    if (!action.trim()) {
+      err = 'Напиши какво прави героят или избери опция.'
+      return
+    }
     try {
       await navigator.clipboard.writeText(prompt)
-      copied = true
-      setTimeout(() => (copied = false), 2000)
+      step = 'wait'
     } catch {
-      showPrompt = true
+      err = 'Браузърът не позволи копиране. Отвори „Подканата“ отстрани и я копирай ръчно.'
     }
   }
 
-  // DM reply
-  let reply = $state('')
   const parsed = $derived(reply.trim() ? extractChanges(reply) : null)
   const preview = $derived(parsed?.changes && store ? describe(store.game, parsed.changes) : [])
-  let applied = $state('')
-  let busy = $state(false)
 
-  async function apply() {
-    if (!store || !parsed?.changes) return
+  // Undo of the last added reply: the table, story and journal as they were.
+  let undo = $state<{ game: GameState; story: string; journal: string } | null>(null)
+
+  async function addReply() {
+    if (!store || !parsed) return
+    if (!parsed.narrative.trim()) {
+      err = 'В отговора няма разказ. Постави целия отговор на Claude.'
+      return
+    }
     busy = true
+    err = ''
     try {
+      const before = { game: $state.snapshot(store.game) as GameState, story, journal }
       const c = parsed.changes
-      const count = preview.length
-      applyChanges(store.game, c)
-      store.changed()
-      await store.flush()
-      if (typeof c.journal === 'string' && c.journal.trim()) {
-        await loadJournal()
-        const next = appendJournal(journal, (action.trim() ? `**Ход:** ${action.trim()}\n\n` : '') + c.journal.trim())
-        await vault.save(JOURNAL_PATH, next)
-        journal = next
+      const summary = c ? describe(store.game, c).filter((l) => !l.startsWith('Запис в хрониката') && !l.startsWith('Нова сцена')) : []
+      if (c) {
+        applyChanges(store.game, c)
+        store.changed()
+        await store.flush()
       }
-      applied = `Приложено: ${count} промени.`
-      reply = ''
+      if (c?.journal?.trim()) {
+        const j = appendJournal(await read(JOURNAL_PATH), `**Ход:** ${action.trim()}\n\n${c.journal.trim()}`)
+        await vault.save(JOURNAL_PATH, j)
+        journal = j
+      }
+      const dm = parsed.narrative + (summary.length ? `\n\n*Промени на масата:* ${summary.join(' · ')}` : '')
+      const next = appendTurn(await read(STORY_PATH), { actor: store.game.hero.name, player: action.trim(), dm })
+      await vault.save(STORY_PATH, next.text)
+      story = next.text
+      undo = before
       action = ''
+      reply = ''
       manual = []
       off = []
+      step = 'write'
+      scrollDown()
     } catch (e) {
-      applied = 'Не се приложи: ' + ((e as Error)?.message ?? e)
+      err = 'Не се записа: ' + ((e as Error)?.message ?? e)
     } finally {
       busy = false
     }
   }
 
-  // End of session: summary prompt → reply → solo note sections updated.
-  let soloText = $state('')
-  async function loadSolo() {
-    soloText = solo ? await vault.source.readText(solo.path).catch(() => '') : ''
-  }
-  $effect(() => {
-    untrack(() => loadSolo())
-  })
-  const sessionEntries = $derived(entriesSinceMark(journal))
-  const sessionPrompt = $derived(store && soloText ? buildSessionPrompt(soloText, journal, store.game) : '')
-  let sessionCopied = $state(false)
-  let sessionReply = $state('')
-  const sessionParsed = $derived(sessionReply.trim() ? extractSession(sessionReply) : null)
-  const sessionPreview = $derived(sessionParsed?.update && soloText ? applySession(soloText, sessionParsed.update) : null)
-  let sessionDone = $state('')
-
-  async function copySession() {
-    try {
-      await navigator.clipboard.writeText(sessionPrompt)
-      sessionCopied = true
-      setTimeout(() => (sessionCopied = false), 2000)
-    } catch {
-      sessionDone = 'Браузърът не позволи копиране. Опитай пак.'
-    }
-  }
-  async function applySessionUpdate() {
-    if (!solo || !sessionPreview) return
+  async function undoLast() {
+    if (!store || !undo) return
     busy = true
     try {
-      await loadSolo()
-      const fresh = applySession(soloText, sessionParsed!.update!)
-      await vault.save(solo.path, fresh.text)
-      await loadJournal()
-      const next = markSessionEnd(journal, sessionNumber(soloText))
-      await vault.save(JOURNAL_PATH, next)
-      journal = next
-      soloText = fresh.text
-      sessionDone = 'Дневникът е обновен: ' + fresh.changed.join(', ') + '.'
-      sessionReply = ''
-    } catch (e) {
-      sessionDone = 'Не се записа: ' + ((e as Error)?.message ?? e)
+      store.game = undo.game
+      store.changed()
+      await store.flush()
+      await vault.save(STORY_PATH, undo.story)
+      await vault.save(JOURNAL_PATH, undo.journal)
+      story = undo.story
+      journal = undo.journal
+      undo = null
     } finally {
       busy = false
     }
+  }
+
+  function pick(opt: string, i: number) {
+    action = `${i + 1}. ${opt}`
+    document.getElementById('act')?.focus()
   }
 
   function editScene(v: string) {
@@ -144,125 +155,205 @@
     store.game.scene = v
     store.changed()
   }
+
+  // ---------- End of session ----------
+  let soloText = $state('')
+  async function loadSolo() {
+    soloText = solo ? await read(solo.path) : ''
+  }
+  $effect(() => {
+    untrack(() => loadSolo())
+  })
+  const sessionEntries = $derived(entriesSinceMark(journal))
+  const sessionPrompt = $derived(store && soloText ? buildSessionPrompt(soloText, journal, store.game) : '')
+  let sessionReply = $state('')
+  let sessionMsg = $state('')
+  const sessionParsed = $derived(sessionReply.trim() ? extractSession(sessionReply) : null)
+  const sessionPreview = $derived(sessionParsed?.update && soloText ? applySession(soloText, sessionParsed.update) : null)
+  async function copySession() {
+    try {
+      await navigator.clipboard.writeText(sessionPrompt)
+      sessionMsg = 'Копирано. Постави го в Claude, после отговора тук.'
+    } catch {
+      sessionMsg = 'Браузърът не позволи копиране.'
+    }
+  }
+  async function applySessionUpdate() {
+    if (!solo || !sessionParsed?.update) return
+    busy = true
+    try {
+      await loadSolo()
+      const fresh = applySession(soloText, sessionParsed.update)
+      await vault.save(solo.path, fresh.text)
+      const j = markSessionEnd(await read(JOURNAL_PATH), sessionNumber(soloText))
+      await vault.save(JOURNAL_PATH, j)
+      journal = j
+      soloText = fresh.text
+      sessionMsg = 'Дневникът е обновен: ' + fresh.changed.join(', ') + '.'
+      sessionReply = ''
+    } catch (e) {
+      sessionMsg = 'Не се записа: ' + ((e as Error)?.message ?? e)
+    } finally {
+      busy = false
+    }
+  }
+
+  const h = $derived(store?.game.hero)
 </script>
 
-<div class="wrap">
-  <header>
-    <h1>Ход за Claude</h1>
-    <p class="muted">Пишеш хода → копираш кратката подкана в Claude → поставяш отговора тук → „Приложи“. Масата и хрониката се обновяват сами.</p>
-  </header>
+{#if !store || store.status === 'loading'}
+  <p class="center muted">Зареждам играта…</p>
+{:else if store.status === 'new'}
+  <p class="center">Още няма запис на игра. <a href="#/table">Започни от масата</a>.</p>
+{:else}
+  <div class="play">
+    <div class="main">
+      <div class="feed" bind:this={feed}>
+        <header class="top">
+          <h1>Игра</h1>
+          {#if h}<span class="hero">{h.name} · {h.hp}/{h.maxHp} HP{h.tempHp ? ` +${h.tempHp}` : ''} · AC {h.ac}{h.conditions.length ? ' · ' + h.conditions.join(', ') : ''}</span>{/if}
+        </header>
 
-  {#if !store || store.status === 'loading'}
-    <p class="muted">Зареждам играта…</p>
-  {:else if store.status === 'new'}
-    <p>Още няма запис на игра. <a href="#/table">Започни от масата</a>.</p>
-  {:else}
-    <div class="cols">
-      <section class="card">
-        <h2>1. Твоят ход</h2>
-        <label class="lbl" for="scene">Сцена</label>
-        <textarea id="scene" rows="2" value={sceneOf(store.game, solo)} onchange={(e) => editScene(e.currentTarget.value)}></textarea>
+        {#if turns.length > shown}<button class="btn more" onclick={() => (shown += 30)}>Покажи по-ранни ходове ({turns.length - shown})</button>{/if}
 
-        <label class="lbl" for="act">Какво прави {store.game.hero.name}?</label>
-        <textarea id="act" rows="4" bind:value={action} placeholder="Сплашвам Вериса да каже кой е Учителят. Сплашване с предимство: 17 и 9 → 17."></textarea>
+        {#if !turns.length}
+          <div class="dm intro">
+            <p class="who">Сцената</p>
+            <p>{sceneOf(store.game, solo) || 'Опиши сцената отстрани или напиши първия си ход.'}</p>
+            <p class="muted">Напиши долу какво прави {h?.name}, натисни „Копирай за ДМ“ и постави текста в нов чат с Claude.</p>
+          </div>
+        {/if}
 
-        <div class="lbl">Бележки, които отиват с хода</div>
+        {#each visible as t (t.n)}
+          <div class="you"><span class="who">{t.actor || h?.name}</span>{t.player}</div>
+          <div class="dm prose">
+            {@html html(t.dm)}
+          </div>
+        {/each}
+
+        {#if options.length && step === 'write'}
+          <div class="opts" aria-label="Опции">
+            {#each options as o, i (i)}<button onclick={() => pick(o, i)}><b>{i + 1}</b> {o}</button>{/each}
+          </div>
+        {/if}
+        {#if undo}<p class="undo"><button class="link" onclick={undoLast} disabled={busy}>Отмени последния ход</button> (връща масата, разказа и хрониката)</p>{/if}
+      </div>
+
+      <div class="composer">
+        {#if step === 'write'}
+          <textarea id="act" rows="3" bind:value={action} placeholder="Какво прави {h?.name}? Например: „Сплашвам Вериса да каже кой е Учителят. Сплашване 17.“ или просто „2“." oninput={() => (err = '')} onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && copyPrompt()}></textarea>
+          <div class="row">
+            <button class="btn primary" onclick={copyPrompt}>Копирай за ДМ</button>
+            <a class="btn" href="https://claude.ai/new" target="_blank" rel="noopener noreferrer">Отвори Claude ↗</a>
+            <span class="muted small">≈ {estimateTokens(prompt).toLocaleString('bg-BG')} токена · Ctrl+Enter копира</span>
+          </div>
+        {:else}
+          <p class="small"><b>Подканата е копирана.</b> Постави я в чата с Claude, после копирай целия му отговор и го постави тук:</p>
+          <textarea rows="5" bind:value={reply} placeholder="Отговорът на ДМ-а, заедно с блока ```игра" oninput={() => (err = '')}></textarea>
+          {#if parsed?.error}<p class="err">{parsed.error} Разказът пак ще се добави, но масата няма да се промени.</p>{/if}
+          {#if preview.length}<p class="muted small">Ще се промени: {preview.join(' · ')}</p>{/if}
+          <div class="row">
+            <button class="btn primary" onclick={addReply} disabled={busy || !reply.trim()}>{busy ? 'Добавям…' : 'Добави отговора'}</button>
+            <button class="btn" onclick={copyPrompt}>Копирай пак</button>
+            <button class="btn" onclick={() => (step = 'write')}>Назад</button>
+          </div>
+        {/if}
+        {#if err}<p class="err" role="alert">{err}</p>{/if}
+      </div>
+    </div>
+
+    <aside>
+      <section>
+        <h3>Сцена</h3>
+        <textarea rows="3" value={sceneOf(store.game, solo)} onchange={(e) => editScene(e.currentTarget.value)} aria-label="Сцена"></textarea>
+        <p class="muted small">ДМ-ът я обновява сам след всеки ход. Можеш и да я поправиш тук.</p>
+      </section>
+
+      <section>
+        <h3>Бележки към хода</h3>
         <ul class="notes">
-          {#each [...new Set([...suggested, ...manual])].filter((p) => vault.notes.has(p)) as p (p)}
+          {#each listed as p (p)}
             <li>
               <label><input type="checkbox" checked={!off.includes(p)} onchange={(e) => (off = e.currentTarget.checked ? off.filter((x) => x !== p) : [...off, p])} /> {vault.notes.get(p)?.title}</label>
-              <a href={noteHref(p)} class="muted">виж</a>
+              <a href={noteHref(p)}>виж</a>
             </li>
           {:else}
-            <li class="muted">Няма разпознати бележки. Добави ръчно, ако трябва.</li>
+            <li class="muted small">Няма разпознати бележки.</li>
           {/each}
         </ul>
-        <input class="search" type="search" bind:value={q} placeholder="+ добави бележка: Нулб, Иселда…" aria-label="Добави бележка" />
-        {#if hits.length}
-          <ul class="hits">
-            {#each hits as h (h.id)}<li><button onclick={() => { manual = [...manual, h.id]; q = '' }}>{h.title}</button></li>{/each}
-          </ul>
-        {/if}
-
-        <label class="chk"><input type="checkbox" bind:checked={includeSecrets} /> Изпрати и тайните на ДМ-а (тайни, ходове на злото)</label>
-
-        <div class="acts">
-          <button class="btn primary" onclick={copy}>{copied ? 'Копирано' : 'Копирай подканата'}</button>
-          <button class="btn" onclick={() => (showPrompt = !showPrompt)} aria-expanded={showPrompt}>{showPrompt ? 'Скрий' : 'Покажи'} подканата</button>
-          <span class="size" title="Приблизително">≈ {tokens.toLocaleString('bg-BG')} токена · {prompt.length.toLocaleString('bg-BG')} знака</span>
-        </div>
-        {#if showPrompt}<textarea class="prompt" readonly rows="16" value={prompt}></textarea>{/if}
+        <input class="search" type="search" bind:value={q} placeholder="+ добави: Нулб, Иселда…" aria-label="Добави бележка" />
+        {#if hits.length}<ul class="hits">{#each hits as x (x.id)}<li><button onclick={() => { manual = [...manual, x.id]; q = '' }}>{x.title}</button></li>{/each}</ul>{/if}
+        <label class="chk"><input type="checkbox" bind:checked={includeSecrets} /> Изпращай тайните на ДМ-а</label>
+        <details><summary>Подканата ({prompt.length.toLocaleString('bg-BG')} знака)</summary><textarea class="mono" rows="12" readonly value={prompt}></textarea></details>
       </section>
 
-      <section class="card">
-        <h2>2. Отговорът на ДМ</h2>
-        <textarea rows="10" bind:value={reply} placeholder="Постави целия отговор на Claude тук, заедно с блока ```игра"></textarea>
-        {#if parsed}
-          {#if parsed.error}<p class="err" role="alert">{parsed.error}</p>{/if}
-          {#if !parsed.changes && !parsed.error}<p class="muted">В отговора няма блок с промени. Ако нищо не се променя на масата, не е нужно да прилагаш.</p>{/if}
-          {#if preview.length}
-            <h3>Ще се промени</h3>
-            <ul class="changes">{#each preview as line, i (i)}<li>{line}</li>{/each}</ul>
-            <button class="btn primary" onclick={apply} disabled={busy}>{busy ? 'Прилагам…' : 'Приложи'}</button>
-          {/if}
-        {/if}
-        {#if applied}<p class="ok" role="status">{applied} <a href="#/table">Към масата</a></p>{/if}
-
-        <h3>Хроника</h3>
-        {#if journal.trim()}
-          <pre class="journal">{journalTail(journal, 3, 1200)}</pre>
-          <a href={noteHref(JOURNAL_PATH)}>Цялата хроника</a>
-        {:else}
-          <p class="muted">Празна е. Записите от отговорите на ДМ отиват в <code>{JOURNAL_PATH}</code>.</p>
-        {/if}
-      </section>
-
-      <section class="card">
-        <h2>3. Край на сесията</h2>
+      <section>
+        <h3>Край на сесията</h3>
         {#if !solo}
-          <p class="muted">Няма соло дневник (бележка, чието име започва със „Соло“).</p>
+          <p class="muted small">Няма соло дневник (бележка, чието име започва със „Соло“).</p>
         {:else}
-          <p class="muted">Claude обобщава хрониката от тази сесия и обновява <a href={noteHref(solo.path)}>{solo.title}</a>: текущо състояние, NPC-та, тайни и ходове на злото, плюс нова точка в „Какво се случи“.</p>
-          <p>{sessionEntries ? `Записи от тази сесия: ${(sessionEntries.match(/^### /gm) ?? []).length}.` : 'Още няма записи в хрониката от тази сесия.'}</p>
-          <div class="acts">
-            <button class="btn primary" onclick={copySession} disabled={!sessionEntries}>{sessionCopied ? 'Копирано' : 'Копирай подкана за обобщение'}</button>
-            <span class="size">≈ {estimateTokens(sessionPrompt).toLocaleString('bg-BG')} токена</span>
-          </div>
-          <textarea rows="6" bind:value={sessionReply} placeholder="Постави отговора на Claude с блока ```соло"></textarea>
-          {#if sessionParsed?.error}<p class="err" role="alert">{sessionParsed.error}</p>{/if}
+          <p class="small">{sessionEntries ? `Ходове в хрониката от тази сесия: ${(sessionEntries.match(/^### /gm) ?? []).length}.` : 'Още няма ходове в тази сесия.'}</p>
+          <button class="btn" onclick={copySession} disabled={!sessionEntries}>Копирай подкана за обобщение</button>
+          <textarea rows="3" bind:value={sessionReply} placeholder="Отговорът с блока ```соло" aria-label="Отговор за обобщението"></textarea>
+          {#if sessionParsed?.error}<p class="err">{sessionParsed.error}</p>{/if}
           {#if sessionPreview}
-            <h3>Ще се обнови</h3>
-            <ul class="changes">{#each sessionPreview.changed as c (c)}<li>{c}</li>{/each}</ul>
-            <button class="btn primary" onclick={applySessionUpdate} disabled={busy}>Обнови дневника и започни нова сесия</button>
+            <p class="small">Ще се обнови: {sessionPreview.changed.join(', ')}</p>
+            <button class="btn primary" onclick={applySessionUpdate} disabled={busy}>Обнови дневника</button>
           {/if}
-          {#if sessionDone}<p class="ok" role="status">{sessionDone}</p>{/if}
+          {#if sessionMsg}<p class="ok small">{sessionMsg}</p>{/if}
+          <p class="muted small"><a href={noteHref(solo.path)}>{solo.title}</a> · <a href={noteHref(STORY_PATH)}>Разказ</a> · <a href={noteHref(JOURNAL_PATH)}>Хроника</a></p>
         {/if}
       </section>
-    </div>
-  {/if}
-</div>
+    </aside>
+  </div>
+{/if}
 
 <style>
-  .wrap { max-width: 1240px; margin: 0 auto; padding: 24px clamp(16px, 4vw, 40px) 64px; }
-  h1 { font: 700 36px var(--sc); color: var(--gold); margin: 0; }
-  header p { margin: 4px 0 20px; }
-  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 20px; align-items: start; }
-  .card { background: var(--bg-2); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: grid; gap: 10px; }
-  h2 { font: 700 21px var(--sc); color: var(--ink); margin: 0; }
-  h3 { font: 700 16px var(--sc); color: var(--ink-2); margin: 8px 0 0; }
-  .lbl { font-size: 14px; font-weight: 600; color: var(--ink-2); }
+  .center { text-align: center; margin-top: 80px; }
+  .play { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 320px; }
+  .main { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+  .feed { overflow-y: auto; padding: 20px clamp(14px, 4vw, 40px) 12px; display: flex; flex-direction: column; gap: 14px; }
+  .feed > * { width: 100%; max-width: 820px; margin-inline: auto; }
+  .top { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  h1 { font: 700 32px var(--sc); color: var(--gold); margin: 0; }
+  .hero { font-size: 14px; color: var(--ink-2); }
+  .more { align-self: center; width: auto; }
+  .who { display: block; font: 700 12px var(--sans); color: var(--ink-3); margin-bottom: 2px; }
+  .feed > .you { align-self: flex-end; width: auto; max-width: min(620px, 92%); margin-right: max(0px, calc((100% - 820px) / 2)); background: #23324a; border: 1px solid #34507a; color: #e6eefb; border-radius: 14px 14px 4px 14px; padding: 10px 14px; white-space: pre-wrap; }
+  .you .who { color: #9fb8de; }
+  .dm { background: var(--page); color: var(--page-ink); border-radius: 4px 14px 14px 14px; padding: 16px 20px; box-shadow: 0 0 0 1px #3a3229; font-size: 17px; }
+  .dm.intro .who { color: #8a3b12; }
+  .dm :global(p:first-child) { margin-top: 0; }
+  .dm :global(p:last-child) { margin-bottom: 0; }
+  .opts { display: flex; flex-wrap: wrap; gap: 8px; }
+  .opts button { background: var(--bg-2); border: 1px solid #6b5426; color: var(--ink); border-radius: 999px; padding: 8px 14px; text-align: left; min-height: 40px; }
+  .opts button:hover { border-color: var(--gold); }
+  .opts b { color: var(--gold); margin-right: 4px; }
+  .undo { font-size: 13px; color: var(--ink-3); margin: 0; }
+  .link { background: none; border: 0; color: var(--gold); text-decoration: underline; padding: 0; }
+  .composer { border-top: 1px solid var(--line); background: var(--bg-2); padding: 12px clamp(14px, 4vw, 40px); display: grid; gap: 8px; }
+  .composer > * { width: 100%; max-width: 820px; margin-inline: auto; }
   textarea, .search { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: 16px/1.45 var(--sans); color: var(--ink); resize: vertical; }
-  .search { min-height: 40px; padding: 0 12px; }
-  .prompt { font: 13px/1.45 ui-monospace, monospace; color: var(--ink-2); }
-  .notes, .hits, .changes { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-  .notes li { display: flex; justify-content: space-between; gap: 8px; font-size: 15px; }
-  .notes label { display: flex; gap: 8px; align-items: center; }
+  .search { min-height: 38px; padding: 0 10px; }
+  .mono { font: 12px/1.4 ui-monospace, monospace; margin-top: 6px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .row a.btn { display: inline-flex; align-items: center; text-decoration: none; color: var(--ink); }
+  .small { font-size: 13px; margin: 0; }
+  .err { color: #f0a08a; margin: 0; font-size: 14px; }
+  .ok { color: #8fd6a8; }
+  aside { border-left: 1px solid var(--line); background: var(--bg-2); overflow-y: auto; padding: 16px; display: grid; gap: 22px; align-content: start; }
+  h3 { font: 700 17px var(--sc); color: var(--gold); margin: 0 0 8px; }
+  aside section { display: grid; gap: 8px; }
+  .notes, .hits { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .notes li { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+  .notes label, .chk { display: flex; gap: 8px; align-items: center; font-size: 14px; }
   .hits button { background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; width: 100%; text-align: left; }
-  .chk { display: flex; gap: 8px; align-items: center; font-size: 15px; }
-  .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .size { font-size: 13px; color: var(--ink-3); }
-  .changes li { padding: 6px 10px; background: var(--bg); border-radius: 8px; font-size: 15px; }
-  .err { color: #f0a08a; margin: 0; }
-  .ok { color: #8fd6a8; margin: 0; }
-  .journal { white-space: pre-wrap; font: 15px/1.5 var(--serif); background: var(--bg); padding: 12px; border-radius: 10px; margin: 0; max-height: 320px; overflow: auto; }
+  details summary { cursor: pointer; font-size: 13px; color: var(--ink-2); }
+  @media (max-width: 900px) {
+    .play { grid-template-columns: 1fr; height: auto; }
+    .main { grid-template-rows: auto auto; }
+    .feed { overflow: visible; }
+    .composer { position: sticky; bottom: 0; z-index: 5; }
+    aside { border-left: 0; border-top: 1px solid var(--line); }
+  }
 </style>

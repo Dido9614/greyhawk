@@ -145,6 +145,8 @@ export interface PromptInput {
   journalTail: string
   action: string
   includeSecrets: boolean
+  /** The previous turn (player + DM), so the thread and option numbers carry over. */
+  lastReply?: string
 }
 
 export function buildPrompt(i: PromptInput): string {
@@ -159,7 +161,7 @@ export function buildPrompt(i: PromptInput): string {
   const out: string[] = []
   out.push(
     `Ти си ДМ на соло игра по D&D 2024 в света на Грейхоук (576 CY). Отговаряй на български.`,
-    `Стил: кратко и живо описание (до ~200 думи), реакциите на NPC-тата, после 3–5 номерирани опции и „или нещо друго“. Когато трябва хвърляне, кажи точно какво да хвърли играчът (умение или атака и модификатор). За NPC-тата хвърляш ти и показваш резултата. Не издавай тайните направо; разкривай ги чрез улики.`,
+    `Стил: кратко и живо описание (до ~200 думи), реакциите на NPC-тата, после 3–5 опции, всяка на отделен ред като „1. …“, „2. …“ (играчът може да отговори само с номер). Когато трябва хвърляне, кажи точно какво да хвърли играчът (умение или атака и модификатор). За NPC-тата хвърляш ти и показваш резултата. Не издавай тайните направо; разкривай ги чрез улики.`,
     `Накрая добави блок \`\`\`игра с JSON само с това, което се промени (пропусни ненужните полета). Позициите са в квадрати (x — колона, y — ред). Схема:\n\`\`\`\n${SCHEMA}\n\`\`\``,
   )
   if (rules) out.push(`## Правила на масата\n${rules}`)
@@ -172,6 +174,7 @@ export function buildPrompt(i: PromptInput): string {
   for (const n of i.notes) out.push(`## Бележка: ${n.title}\n${excerpt(n)}`)
   const last = i.game.log.slice(-6).map((e) => '- ' + e.text).join('\n')
   if (last) out.push(`## Последно на масата\n${last}`)
+  if (i.lastReply?.trim()) out.push(`## Предишният ход\n${i.lastReply.trim()}`)
   out.push(`## Ходът на играча\n${i.action.trim() || '(продължи сцената)'}`)
   return out.join('\n\n')
 }
