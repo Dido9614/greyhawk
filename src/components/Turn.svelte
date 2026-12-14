@@ -2,7 +2,7 @@
   import DOMPurify from 'dompurify'
   import { tick, untrack } from 'svelte'
   import { app } from '../lib/app.svelte'
-  import { appendJournal, applyChanges, describe, extractChanges } from '../lib/claude/apply'
+  import { appendJournal, applyChanges, describe, extractChanges, stripStateBlocks } from '../lib/claude/apply'
   import { addSpent, ApiError, callClaude, callClaudeWhole, cost, loadSettings, spent } from '../lib/claude/api'
   import { buildPrompt, buildPromptParts, estimateTokens, JOURNAL_PATH, journalTail, relevantNotes, sceneOf, soloNote } from '../lib/claude/prompt'
   import ApiSettings from './ApiSettings.svelte'
@@ -39,7 +39,7 @@
   const options = $derived(turns.length ? extractOptions(turns.at(-1)!.dm) : [])
 
   function html(md: string) {
-    const raw = renderer.render(md, { resolve: (t) => vault.resolve(t, STORY_PATH), titleOf: (p) => vault.notes.get(p)?.title ?? p })
+    const raw = renderer.render(stripStateBlocks(md), { resolve: (t) => vault.resolve(t, STORY_PATH), titleOf: (p) => vault.notes.get(p)?.title ?? p })
     return DOMPurify.sanitize(raw, { ADD_ATTR: ['target'], FORBID_TAGS: ['style', 'form', 'input', 'button'] })
   }
 
@@ -87,7 +87,7 @@
   let monthly = $state(spent())
 
   /** Text of the reply shown while it streams: without the ```игра block. */
-  const streamShown = $derived(streaming ? streaming.text.split(/```[ \t]*игра/)[0] : '')
+  const streamShown = $derived(streaming ? stripStateBlocks(streaming.text.split(/```[ \t]*(игра|json)/i)[0]) : '')
 
   async function sendToDm() {
     err = ''
@@ -112,13 +112,35 @@
           if (feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 200) scrollDown()
         },
       })
-      const usd = cost(r.usage, api.model)
+      let text = r.text
+      let usd = cost(r.usage, api.model)
+      // A missing or cut-off state block: ask once for the block alone, so the table still updates.
+      const first = extractChanges(text)
+      if (!first.changes && first.narrative.trim()) {
+        try {
+          const fix = await callClaude({
+            key: api.key,
+            model: api.model,
+            system: parts.system,
+            user: parts.user,
+            partial: text,
+            followUp: 'Блокът ```игра в отговора ти липсва или е непълен. Изпрати само целия блок ```игра с промените от този ход, без друг текст.',
+            maxTokens: 2000,
+          })
+          usd += cost(fix.usage, api.model)
+          if (extractChanges(fix.text).changes) text = first.narrative + '\n\n' + fix.text
+        } catch {
+          // keep the story; the error below says the table was not updated
+        }
+      }
       addSpent(usd)
       lastCost = usd
       monthly = spent()
-      reply = r.text
+      reply = text
+      const blockError = extractChanges(text).error
       if (r.stopReason === 'max_tokens') err = 'Отговорът остана отрязан и след продължението. Може да липсват промени по масата; помоли ДМ-а за по-кратък отговор.'
       await addReply()
+      if (blockError) err = blockError + ' Можеш да оправиш HP и жетоните ръчно в разделите „Герой“ и „Бой“.'
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') err = 'Спряно.'
       else err = e instanceof ApiError ? e.message : 'Грешка: ' + ((e as Error)?.message ?? e)

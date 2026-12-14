@@ -162,3 +162,19 @@ describe('initiative in prompt and replies', () => {
     expect(g.battle.turn).toBe('verisa')
   })
 })
+
+describe('state blocks never leak into the story', () => {
+  it('hides cut-off blocks and reports them, and applies blocks without a closing fence', async () => {
+    const { stripStateBlocks } = await import('./apply')
+    const cut = 'Разказ.\n\n5. Друго: опиши свое действие.\n\n```json\n{\n  "scene": "Мазето",\n  "log": [\n    "Балмонд: Сплашване 19'
+    const r = extractChanges(cut)
+    expect(r.narrative).toBe('Разказ.\n\n5. Друго: опиши свое действие.')
+    expect(r.changes).toBeNull()
+    expect(r.error).toContain('отрязан')
+    const noClose = extractChanges('Текст.\n```игра\n{"round": 3}\n')
+    expect(noClose.changes).toEqual({ round: 3 })
+    expect(noClose.narrative).toBe('Текст.')
+    expect(stripStateBlocks('А\n```json\n{"a":1}\n```\nБ')).toBe('А\n\nБ')
+    expect(stripStateBlocks('Код:\n```js\nlet a = 1\n```')).toContain('let a = 1') // other code stays
+  })
+})

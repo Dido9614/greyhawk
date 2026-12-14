@@ -18,18 +18,43 @@ export interface Changes {
   journal?: string
 }
 
-/** Finds the ```игра block (or the last ```json block) in a DM reply and parses it. */
+const FENCE_OPEN = /```[ \t]*(игра|json|game)?[ \t]*\r?\n(?=\s*\{)/gi
+
+/**
+ * Removes every state block from a DM text: closed ones, and a final one that was never
+ * closed (the reply was cut, or Claude forgot the closing fence). Used for display too.
+ */
+export function stripStateBlocks(text: string): string {
+  let out = text.replace(/```[ \t]*(игра|json|game)?[ \t]*\r?\n\s*\{[\s\S]*?```/gi, '')
+  const open = [...out.matchAll(FENCE_OPEN)].at(-1)
+  if (open && !out.slice(open.index! + open[0].length).includes('```')) out = out.slice(0, open.index)
+  // Also a bare ```игра fence with nothing usable after it.
+  out = out.replace(/```[ \t]*игра[ \t]*\s*$/i, '')
+  return out.replace(/\n{3,}/g, '\n\n').trim()
+}
+
+/** Finds the ```игра block (or the last JSON block) in a DM reply and parses it. */
 export function extractChanges(reply: string): { changes: Changes | null; error?: string; narrative: string } {
+  const narrative = stripStateBlocks(reply)
   const blocks = [...reply.matchAll(/```[ \t]*(игра|json|game)?[ \t]*\r?\n([\s\S]*?)```/gi)]
-  const pick = blocks.filter((b) => (b[1] ?? '').toLowerCase() === 'игра').at(-1) ?? blocks.filter((b) => /^\s*\{/.test(b[2])).at(-1)
-  const narrative = (pick ? reply.replace(pick[0], '') : reply).trim()
-  if (!pick) return { changes: null, narrative }
+  let body = (blocks.filter((b) => (b[1] ?? '').toLowerCase() === 'игра').at(-1) ?? blocks.filter((b) => /^\s*\{/.test(b[2])).at(-1))?.[2]
+  let unclosed = false
+  if (!body) {
+    const open = [...reply.matchAll(FENCE_OPEN)].at(-1)
+    if (!open) return { changes: null, narrative }
+    body = reply.slice(open.index! + open[0].length)
+    unclosed = true
+  }
   try {
-    const raw = JSON.parse(pick[2].trim())
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { changes: null, error: 'Блокът не е JSON обект.', narrative }
+    const raw = JSON.parse(body.trim())
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { changes: null, error: 'Блокът с промените не е JSON обект.', narrative }
     return { changes: raw as Changes, narrative }
   } catch (e) {
-    return { changes: null, error: 'Блокът с промените не е валиден JSON: ' + (e as Error).message, narrative }
+    return {
+      changes: null,
+      error: unclosed ? 'Блокът с промените е отрязан, затова масата не е обновена от този ход.' : 'Блокът с промените не е валиден JSON: ' + (e as Error).message,
+      narrative,
+    }
   }
 }
 

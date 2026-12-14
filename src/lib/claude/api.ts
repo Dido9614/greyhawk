@@ -104,6 +104,8 @@ export interface CallOptions {
   user: string
   /** Earlier part of the answer, when asking Claude to continue a reply that was cut off. */
   partial?: string
+  /** What to ask after `partial` (default: continue where you stopped). */
+  followUp?: string
   maxTokens?: number
   onText?: (text: string) => void
   signal?: AbortSignal
@@ -133,7 +135,7 @@ export async function callClaude(o: CallOptions): Promise<{ text: string; usage:
           ? [
               { role: 'user', content: o.user },
               { role: 'assistant', content: o.partial },
-              { role: 'user', content: 'Отговорът ти се прекъсна. Продължи точно от мястото, където спря, без да повтаряш написаното и без въведение.' },
+              { role: 'user', content: o.followUp ?? 'Отговорът ти се прекъсна. Продължи точно от мястото, където спря, без да повтаряш написаното и без въведение.' },
             ]
           : [{ role: 'user', content: o.user }],
       }),
@@ -175,7 +177,7 @@ export async function callClaude(o: CallOptions): Promise<{ text: string; usage:
         usage.input = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0)
       } else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
         text += ev.delta.text
-        o.onText?.((o.partial ?? '') + text)
+        if (!o.followUp) o.onText?.((o.partial ?? '') + text)
       } else if (ev.type === 'message_delta') {
         usage.output = ev.usage?.output_tokens ?? usage.output
         stopReason = ev.delta?.stop_reason ?? stopReason
