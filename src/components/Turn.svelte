@@ -6,6 +6,13 @@
   import { addSpent, ApiError, callClaude, callClaudeWhole, cost, loadSettings, spent } from '../lib/claude/api'
   import { buildPrompt, buildPromptParts, estimateTokens, JOURNAL_PATH, journalTail, relevantNotes, sceneOf, soloNote } from '../lib/claude/prompt'
   import ApiSettings from './ApiSettings.svelte'
+  import BattleMap from './table/BattleMap.svelte'
+  import DdbImport from './table/DdbImport.svelte'
+  import HeroPanel from './table/HeroPanel.svelte'
+  import InitiativePanel from './table/InitiativePanel.svelte'
+  import TokenList from './table/TokenList.svelte'
+  import { modeLabel, roll, type Mode, type RollResult } from '../lib/game/dice'
+  import { initiativeOrder } from '../lib/game/state'
   import { applySession, buildSessionPrompt, entriesSinceMark, extractSession, markSessionEnd, sessionNumber } from '../lib/claude/session'
   import { appendTurn, extractOptions, lastReplyContext, parseStory, STORY_PATH } from '../lib/claude/story'
   import type { GameState } from '../lib/game/state'
@@ -152,7 +159,9 @@
     try {
       const before = { game: $state.snapshot(store.game) as GameState, story, journal }
       const c = parsed.changes
-      const summary = c ? describe(store.game, c).filter((l) => !l.startsWith('Запис в хрониката') && !l.startsWith('Нова сцена')) : []
+      const summary = c ? describe(store.game, c).filter((l) => !/^(Запис в хрониката|Нова сцена|Място:|Хвърли:)/.test(l)) : []
+      const loc = c?.location?.trim()
+      const sceneTitle = loc && loc !== store.game.location ? loc : undefined
       if (c) {
         applyChanges(store.game, c)
         store.changed()
@@ -163,11 +172,11 @@
         await vault.save(JOURNAL_PATH, j)
         journal = j
       }
-      const dm = parsed.narrative + (summary.length ? `\n\n*Промени на масата:* ${summary.join(' · ')}` : '')
-      const next = appendTurn(await read(STORY_PATH), { actor: store.game.hero.name, player: action.trim(), dm })
+      const next = appendTurn(await read(STORY_PATH), { actor: store.game.hero.name, player: action.trim(), dm: parsed.narrative, scene: sceneTitle, events: summary })
       await vault.save(STORY_PATH, next.text)
       story = next.text
       undo = before
+      lastRoll = null
       action = ''
       reply = ''
       manual = []
@@ -269,10 +278,75 @@
   }
 
   const h = $derived(store?.game.hero)
+
+  // ---------- Dice ----------
+  let lastRoll = $state<{ label: string; r: RollResult } | null>(null)
+  let trayFormula = $state('d20')
+  let trayMode = $state<Mode>(undefined)
+  let trayErr = $state('')
+  function addToAction(line: string) {
+    action = action.trim() ? `${action.trim()}\n${line}` : line
+  }
+  function rollRequest() {
+    const req = store?.game.roll
+    if (!req) return
+    try {
+      const r = roll(req.formula, req.mode)
+      lastRoll = { label: req.label, r }
+      addToAction(`${req.label}: ${r.text}`)
+    } catch (e) {
+      err = (e as Error).message
+    }
+  }
+  function rollTray(formula = trayFormula, mode = trayMode) {
+    trayErr = ''
+    try {
+      const r = roll(formula, mode)
+      lastRoll = { label: formula + (mode ? ' ' + modeLabel(mode) : ''), r }
+      addToAction(`Хвърлям ${formula}${mode ? ' ' + modeLabel(mode) : ''}: ${r.text}`)
+    } catch (e) {
+      trayErr = (e as Error).message
+    }
+  }
+
+  // ---------- Right column ----------
+  type Tab = 'journal' | 'hero' | 'combat' | 'more'
+  let tab = $state<Tab>('journal')
+  let mapRef: BattleMap | undefined = $state()
+  let selected = $state<string | null>(null)
+  let importing = $state(false)
+  let showMap = $state(true)
+  const order = $derived(store ? initiativeOrder(store.game) : [])
+  function centerOn(id: string) {
+    const t = store?.game.battle.tokens.find((k) => k.id === id)
+    if (t) mapRef?.centerOn(t)
+  }
+  function toggleQuest(i: number) {
+    if (!store) return
+    store.game.quests[i].done = !store.game.quests[i].done
+    store.changed()
+  }
+  let newQuest = $state('')
+  function addQuest(e: SubmitEvent) {
+    e.preventDefault()
+    if (!store || !newQuest.trim()) return
+    store.game.quests.push({ text: newQuest.trim(), done: false })
+    newQuest = ''
+    store.changed()
+  }
+  function setObjective(v: string) {
+    if (!store) return
+    store.game.objective = v.trim()
+    store.changed()
+  }
 </script>
+
 
 {#if settingsOpen}
   <ApiSettings onclose={(saved) => { settingsOpen = false; if (saved) { api = loadSettings(); manualMode = false } }} />
+{/if}
+{#if importing && store}
+  <DdbImport {store} onclose={() => (importing = false)} />
 {/if}
 
 {#if !store || store.status === 'loading'}
@@ -280,36 +354,50 @@
 {:else if store.status === 'new'}
   <p class="center">Още няма запис на игра. <a href="#/table">Започни от масата</a>.</p>
 {:else}
+  {@const g = store.game}
   <div class="play">
+    <!-- ===== Left: the story ===== -->
     <div class="main">
       <div class="feed" bind:this={feed}>
-        <header class="top">
-          <h1>Игра</h1>
-          {#if h}<span class="hero">{h.name} · {h.hp}/{h.maxHp} HP{h.tempHp ? ` +${h.tempHp}` : ''} · AC {h.ac}{h.conditions.length ? ' · ' + h.conditions.join(', ') : ''}</span>{/if}
-        </header>
+        <div class="topbar">
+          <span class="where">{g.location || 'Соло игра'}</span>
+          {#if h}<span class="hero">{h.name} · <b class:low={h.hp / h.maxHp <= 0.25}>{h.hp}/{h.maxHp} HP</b>{h.tempHp ? ` +${h.tempHp}` : ''} · AC {h.ac}{typeof h.xp === 'number' ? ` · ${h.xp} XP` : ''}</span>{/if}
+        </div>
 
         {#if turns.length > shown}<button class="btn more" onclick={() => (shown += 30)}>Покажи по-ранни ходове ({turns.length - shown})</button>{/if}
 
         {#if !turns.length}
-          <div class="dm intro">
-            <p class="who">Сцената</p>
-            <p>{sceneOf(store.game, solo) || 'Опиши сцената отстрани или напиши първия си ход.'}</p>
-            <p class="muted">Напиши долу какво прави {h?.name}, натисни „Копирай за ДМ“ и постави текста в нов чат с Claude.</p>
-          </div>
+          <div class="banner"><span>Сцената е заредена</span><h2>{g.location || 'Началото'}</h2><i></i></div>
+          <div class="dm"><span class="who">Разказвач</span><p>{sceneOf(g, solo) || 'Опиши сцената в раздела „Още“ или просто напиши първия си ход.'}</p></div>
         {/if}
 
         {#each visible as t (t.n)}
+          {#if t.scene}<div class="banner"><span>Сцената е заредена</span><h2>{t.scene}</h2><i></i></div>{/if}
           <div class="you"><span class="who">{t.actor || h?.name}</span>{t.player}</div>
-          <div class="dm prose">
-            {@html html(t.dm)}
-          </div>
+          <div class="dm"><span class="who">Разказвач</span><div class="prose">{@html html(t.dm)}</div></div>
+          {#if t.events.length}
+            <ul class="events">{#each t.events as e, i (i)}<li><span aria-hidden="true">✦</span> {e}</li>{/each}</ul>
+          {/if}
         {/each}
 
         {#if streaming}
           <div class="you"><span class="who">{h?.name}</span>{streaming.player}</div>
-          <div class="dm prose live">
-            {#if streamShown.trim()}{@html html(streamShown)}{:else}<p class="muted">ДМ-ът мисли…</p>{/if}
+          <div class="dm live"><span class="who">Разказвач</span><div class="prose">{#if streamShown.trim()}{@html html(streamShown)}{:else}<p class="muted">Разказвачът мисли…</p>{/if}</div></div>
+        {/if}
+
+        {#if !streaming && step === 'write' && g.roll}
+          <div class="rollcard" class:done={lastRoll?.label === g.roll.label}>
+            <div>
+              <span class="who">Хвърли</span>
+              <b>{g.roll.label}</b> <span class="muted">{g.roll.formula} {modeLabel(g.roll.mode)}</span>
+            </div>
+            {#if lastRoll?.label === g.roll.label}
+              <div class="res" class:crit={lastRoll.r.crit} class:fum={lastRoll.r.fumble}><strong>{lastRoll.r.total}</strong><span>{lastRoll.r.text.replace(/^\d+ /, '')}</span></div>
+            {:else}
+              <button class="btn primary" onclick={rollRequest}>🎲 Хвърли</button>
+            {/if}
           </div>
+          <p class="hint">Или хвърли в D&D Beyond и напиши резултата в хода си.</p>
         {/if}
 
         {#if options.length && step === 'write' && !streaming}
@@ -317,34 +405,38 @@
             {#each options as o, i (i)}<button onclick={() => pick(o, i)}><b>{i + 1}</b> {o}</button>{/each}
           </div>
         {/if}
-        {#if undo}<p class="undo"><button class="link" onclick={undoLast} disabled={busy}>Отмени последния ход</button> (връща масата, разказа и хрониката)</p>{/if}
+        {#if undo && !streaming}<p class="undo"><button class="link" onclick={undoLast} disabled={busy}>Отмени последния ход</button> (връща масата, разказа и хрониката)</p>{/if}
       </div>
 
       <div class="composer">
         {#if streaming}
-          <div class="row"><span class="small">ДМ-ът пише…</span><button class="btn" onclick={() => abort?.abort()}>Спри</button></div>
-        {:else if step === 'write' && direct}
-          <textarea id="act" rows="3" bind:value={action} placeholder="Какво прави {h?.name}? Например: „Сплашвам Вериса да каже кой е Учителят. Сплашване 17.“ или просто „2“." oninput={() => (err = '')} onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && sendToDm()}></textarea>
-          <div class="row">
-            <button class="btn primary" onclick={sendToDm} disabled={busy}>Изпрати на ДМ</button>
-            <span class="muted small">Ctrl+Enter изпраща · ≈ {estimateTokens(prompt).toLocaleString('bg-BG')} токена{lastCost !== null ? ` · последният ход ≈ $${lastCost.toFixed(3)}` : ''} · месец ≈ ${monthly.usd.toFixed(2)}</span>
-            <span class="grow"></span>
-            <button class="link small" onclick={() => (settingsOpen = true)}>Настройки на ДМ</button>
-            <button class="link small" onclick={() => (manualMode = true)}>ръчно</button>
-          </div>
+          <div class="row"><span class="small">Разказвачът пише…</span><button class="btn" onclick={() => abort?.abort()}>Спри</button></div>
         {:else if step === 'write'}
-          <textarea id="act" rows="3" bind:value={action} placeholder="Какво прави {h?.name}? Например: „Сплашвам Вериса да каже кой е Учителят. Сплашване 17.“ или просто „2“." oninput={() => (err = '')} onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && copyPrompt()}></textarea>
+          <textarea id="act" rows="3" bind:value={action} placeholder="Какво прави {h?.name}? Например „Сплашвам Вериса да каже кой е Учителят“ или просто „2“." oninput={() => (err = '')} onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && (direct ? sendToDm() : copyPrompt())}></textarea>
           <div class="row">
-            <button class="btn primary" onclick={copyPrompt}>Копирай за ДМ</button>
-            <a class="btn" href="https://claude.ai/new" target="_blank" rel="noopener noreferrer">Отвори Claude ↗</a>
-            <span class="muted small">≈ {estimateTokens(prompt).toLocaleString('bg-BG')} токена · Ctrl+Enter копира</span>
-            <span class="grow"></span>
-            {#if api.key}
-              <button class="link small" onclick={() => (manualMode = false)}>обратно към директния ДМ</button>
+            {#if direct}
+              <button class="btn primary" onclick={sendToDm} disabled={busy}>Изпрати</button>
             {:else}
+              <button class="btn primary" onclick={copyPrompt}>Копирай за ДМ</button>
+              <a class="btn" href="https://claude.ai/new" target="_blank" rel="noopener noreferrer">Claude ↗</a>
+            {/if}
+            <div class="tray" role="group" aria-label="Зарове">
+              <button onclick={() => rollTray('d20', undefined)} title="d20">d20</button>
+              <button onclick={() => rollTray('d20', 'adv')} title="d20 с предимство">d20↑</button>
+              <button onclick={() => rollTray('d20', 'dis')} title="d20 с неизгода">d20↓</button>
+              <input bind:value={trayFormula} aria-label="Формула на зара" placeholder="2d6+3" onkeydown={(e) => e.key === 'Enter' && rollTray(trayFormula, undefined)} />
+              <button onclick={() => rollTray(trayFormula, undefined)} aria-label="Хвърли формулата">🎲</button>
+            </div>
+            <span class="grow"></span>
+            {#if direct}
+              <span class="muted small">≈ {estimateTokens(prompt).toLocaleString('bg-BG')} ток.{lastCost !== null ? ` · ход ≈ $${lastCost.toFixed(3)}` : ''} · месец ≈ ${monthly.usd.toFixed(2)}</span>
+            {:else if !api.key}
               <button class="btn connect" onclick={() => (settingsOpen = true)}>Свържи Claude директно</button>
+            {:else}
+              <button class="link small" onclick={() => (manualMode = false)}>директен ДМ</button>
             {/if}
           </div>
+          {#if trayErr}<p class="err">{trayErr}</p>{/if}
         {:else}
           <p class="small"><b>Подканата е копирана.</b> Постави я в чата с Claude, после копирай целия му отговор и го постави тук:</p>
           <textarea rows="5" bind:value={reply} placeholder="Отговорът на ДМ-а, заедно с блока ```игра" oninput={() => (err = '')}></textarea>
@@ -360,105 +452,220 @@
       </div>
     </div>
 
-    <aside>
-      <section>
-        <h3>Сцена</h3>
-        <textarea rows="3" value={sceneOf(store.game, solo)} onchange={(e) => editScene(e.currentTarget.value)} aria-label="Сцена"></textarea>
-        <p class="muted small">ДМ-ът я обновява сам след всеки ход. Можеш и да я поправиш тук.</p>
-      </section>
-
-      <section>
-        <h3>Бележки към хода</h3>
-        <ul class="notes">
-          {#each listed as p (p)}
-            <li>
-              <label><input type="checkbox" checked={!off.includes(p)} onchange={(e) => (off = e.currentTarget.checked ? off.filter((x) => x !== p) : [...off, p])} /> {vault.notes.get(p)?.title}</label>
-              <a href={noteHref(p)}>виж</a>
-            </li>
-          {:else}
-            <li class="muted small">Няма разпознати бележки.</li>
+    <!-- ===== Right: map and panels ===== -->
+    <aside class="side">
+      <div class="maphead">
+        <span class="mapname">{g.battle.map ? g.battle.map.split('/').pop()!.replace(/\.\w+$/, '') : 'Без карта'}</span>
+        {#if order.length}<span class="round">Рунд {g.battle.round}</span>{/if}
+        <span class="grow"></span>
+        <button class="icon" onclick={() => mapRef?.fitView()} title="Цялата карта" aria-label="Цялата карта">⤢</button>
+        <a class="icon" href="#/table" title="Пълна маса: карти, мъгла, мрежа" aria-label="Пълна маса">⚙</a>
+        <button class="icon mobile-only" onclick={() => (showMap = !showMap)} aria-expanded={showMap}>{showMap ? 'Скрий' : 'Карта'}</button>
+      </div>
+      <div class="strip" class:empty={!order.length} aria-label="Ред на ходовете">
+        {#if order.length}
+          {#each order as t (t.id)}
+            <button class="chip k-{t.kind}" class:cur={t.id === g.battle.turn} class:out={t.hp <= 0} onclick={() => { selected = t.id; centerOn(t.id) }} title="{t.name}: {t.hp}/{t.maxHp} HP">
+              <span class="ini">{t.init}</span>{t.name.slice(0, 2)}
+            </button>
           {/each}
-        </ul>
-        <input class="search" type="search" bind:value={q} placeholder="+ добави: Нулб, Иселда…" aria-label="Добави бележка" />
-        {#if hits.length}<ul class="hits">{#each hits as x (x.id)}<li><button onclick={() => { manual = [...manual, x.id]; q = '' }}>{x.title}</button></li>{/each}</ul>{/if}
-        <label class="chk"><input type="checkbox" bind:checked={includeSecrets} /> Изпращай тайните на ДМ-а</label>
-        <details><summary>Подканата ({prompt.length.toLocaleString('bg-BG')} знака)</summary><textarea class="mono" rows="12" readonly value={prompt}></textarea></details>
-      </section>
-
-      <section>
-        <h3>Край на сесията</h3>
-        {#if !solo}
-          <p class="muted small">Няма соло дневник (бележка, чието име започва със „Соло“).</p>
-        {:else}
-          <p class="small">{sessionEntries ? `Ходове в хрониката от тази сесия: ${(sessionEntries.match(/^### /gm) ?? []).length}.` : 'Още няма ходове в тази сесия.'}</p>
-          {#if direct}
-            <button class="btn" onclick={summarizeDirect} disabled={!sessionEntries || summarizing}>{summarizing ? 'Claude обобщава…' : 'Обобщи сесията'}</button>
-          {:else}
-            <button class="btn" onclick={copySession} disabled={!sessionEntries}>Копирай подкана за обобщение</button>
-          {/if}
-          <textarea rows="3" bind:value={sessionReply} placeholder="Отговорът с блока ```соло" aria-label="Отговор за обобщението"></textarea>
-          {#if sessionParsed?.error}<p class="err">{sessionParsed.error}</p>{/if}
-          {#if sessionPreview}
-            <p class="small">Ще се обнови: {sessionPreview.changed.join(', ')}</p>
-            <button class="btn primary" onclick={applySessionUpdate} disabled={busy}>Обнови дневника</button>
-          {/if}
-          {#if sessionMsg}<p class="ok small">{sessionMsg}</p>{/if}
-          <p class="muted small"><a href={noteHref(solo.path)}>{solo.title}</a> · <a href={noteHref(STORY_PATH)}>Разказ</a> · <a href={noteHref(JOURNAL_PATH)}>Хроника</a></p>
         {/if}
-      </section>
+      </div>
+      <div class="map" class:hidden={!showMap}>
+        <BattleMap bind:this={mapRef} {store} tool="move" bind:selected areaShape="circle" areaSize={20} />
+      </div>
+
+      <div class="tabs" role="tablist">
+        {#each [['journal', 'Дневник'], ['hero', 'Герой'], ['combat', 'Бой'], ['more', 'Още']] as [k, label] (k)}
+          <button role="tab" aria-selected={tab === k} class:on={tab === k} onclick={() => (tab = k as Tab)}>{label}</button>
+        {/each}
+      </div>
+      <div class="panel">
+        {#if tab === 'journal'}
+          <section>
+            <h3>Текуща цел</h3>
+            <textarea rows="2" value={g.objective} placeholder="ДМ-ът я задава; можеш и сам" onchange={(e) => setObjective(e.currentTarget.value)} aria-label="Текуща цел"></textarea>
+          </section>
+          <section>
+            <h3>Куестове</h3>
+            <ul class="quests">
+              {#each g.quests as q, i (i)}
+                <li class:done={q.done}><label><input type="checkbox" checked={q.done} onchange={() => toggleQuest(i)} /> {q.text}</label></li>
+              {:else}
+                <li class="muted small">Още няма. ДМ-ът ги добавя, а можеш и ти.</li>
+              {/each}
+            </ul>
+            <form onsubmit={addQuest}><input class="search" bind:value={newQuest} placeholder="+ нов куест" aria-label="Нов куест" /></form>
+          </section>
+          <section>
+            <h3>Хроника</h3>
+            {#if journal.trim()}<pre class="journal">{journalTail(journal, 3, 900).replace(/^### /gm, '— ').replace(/\*\*/g, '')}</pre>{:else}<p class="muted small">Празна.</p>{/if}
+            <a class="small" href={noteHref(JOURNAL_PATH)}>Цялата хроника</a>
+          </section>
+        {:else if tab === 'hero'}
+          <HeroPanel {store} onimport={() => (importing = true)} />
+        {:else if tab === 'combat'}
+          <InitiativePanel {store} oncenter={centerOn} />
+          <TokenList {store} bind:selected oncenter={(t) => centerOn(t.id)} spawnCell={() => mapRef?.visibleCenterCell() ?? [0, 0]} />
+        {:else}
+          <section>
+            <h3>Сцена</h3>
+            <textarea rows="3" value={sceneOf(g, solo)} onchange={(e) => editScene(e.currentTarget.value)} aria-label="Сцена"></textarea>
+          </section>
+          <section>
+            <h3>Бележки към хода</h3>
+            <ul class="notes">
+              {#each listed as p (p)}
+                <li>
+                  <label><input type="checkbox" checked={!off.includes(p)} onchange={(e) => (off = e.currentTarget.checked ? off.filter((x) => x !== p) : [...off, p])} /> {vault.notes.get(p)?.title}</label>
+                  <a href={noteHref(p)}>виж</a>
+                </li>
+              {:else}
+                <li class="muted small">Няма разпознати бележки.</li>
+              {/each}
+            </ul>
+            <input class="search" type="search" bind:value={q} placeholder="+ добави: Нулб, Иселда…" aria-label="Добави бележка" />
+            {#if hits.length}<ul class="hits">{#each hits as x (x.id)}<li><button onclick={() => { manual = [...manual, x.id]; q = '' }}>{x.title}</button></li>{/each}</ul>{/if}
+            <label class="chk"><input type="checkbox" bind:checked={includeSecrets} /> Изпращай тайните на ДМ-а</label>
+            <details><summary>Подканата ({prompt.length.toLocaleString('bg-BG')} знака)</summary><textarea class="mono" rows="10" readonly value={prompt}></textarea></details>
+          </section>
+          <section>
+            <h3>Край на сесията</h3>
+            {#if !solo}
+              <p class="muted small">Няма соло дневник.</p>
+            {:else}
+              <p class="small">{sessionEntries ? `Ходове от тази сесия: ${(sessionEntries.match(/^### /gm) ?? []).length}.` : 'Още няма ходове в тази сесия.'}</p>
+              {#if direct}
+                <button class="btn" onclick={summarizeDirect} disabled={!sessionEntries || summarizing}>{summarizing ? 'Claude обобщава…' : 'Обобщи сесията'}</button>
+              {:else}
+                <button class="btn" onclick={copySession} disabled={!sessionEntries}>Копирай подкана за обобщение</button>
+              {/if}
+              <textarea rows="3" bind:value={sessionReply} placeholder="Отговорът с блока ```соло" aria-label="Отговор за обобщението"></textarea>
+              {#if sessionParsed?.error}<p class="err">{sessionParsed.error}</p>{/if}
+              {#if sessionPreview}
+                <p class="small">Ще се обнови: {sessionPreview.changed.join(', ')}</p>
+                <button class="btn primary" onclick={applySessionUpdate} disabled={busy}>Обнови дневника</button>
+              {/if}
+              {#if sessionMsg}<p class="ok small">{sessionMsg}</p>{/if}
+              <p class="muted small"><a href={noteHref(solo.path)}>{solo.title}</a> · <a href={noteHref(STORY_PATH)}>Разказ</a> · <a href={noteHref(JOURNAL_PATH)}>Хроника</a></p>
+            {/if}
+          </section>
+          <section>
+            <h3>Разказвачът</h3>
+            <div class="row">
+              <button class="btn" onclick={() => (settingsOpen = true)}>Настройки на ДМ</button>
+              {#if api.key}<button class="btn" onclick={() => (manualMode = !manualMode)}>{manualMode ? 'Директен режим' : 'Ръчен режим (копиране)'}</button>{/if}
+            </div>
+          </section>
+        {/if}
+      </div>
     </aside>
   </div>
 {/if}
 
 <style>
   .center { text-align: center; margin-top: 80px; }
-  .play { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 320px; }
+  .play { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 34%); }
   .main { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
-  .feed { overflow-y: auto; padding: 20px clamp(14px, 4vw, 40px) 12px; display: flex; flex-direction: column; gap: 14px; }
-  .feed > * { width: 100%; max-width: 820px; margin-inline: auto; }
-  .top { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
-  h1 { font: 700 32px var(--sc); color: var(--gold); margin: 0; }
+  .feed { overflow-y: auto; padding: 14px clamp(14px, 3vw, 36px) 12px; display: flex; flex-direction: column; gap: 14px; }
+  .feed > * { width: 100%; max-width: 780px; margin-inline: auto; }
+  .topbar { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+  .where { font: 700 14px var(--sans); color: var(--gold); letter-spacing: .03em; }
   .hero { font-size: 14px; color: var(--ink-2); }
+  .hero b { color: #8fd6a8; }
+  .hero b.low { color: #f0806a; }
   .more { align-self: center; width: auto; }
-  .who { display: block; font: 700 12px var(--sans); color: var(--ink-3); margin-bottom: 2px; }
-  .feed > .you { align-self: flex-end; width: auto; max-width: min(620px, 92%); margin-right: max(0px, calc((100% - 820px) / 2)); background: #23324a; border: 1px solid #34507a; color: #e6eefb; border-radius: 14px 14px 4px 14px; padding: 10px 14px; white-space: pre-wrap; }
+  .banner { text-align: center; margin: 10px auto 2px; }
+  .banner span { font: 700 12px var(--sans); color: var(--ink-3); letter-spacing: .14em; text-transform: uppercase; }
+  .banner h2 { font: 700 clamp(24px, 3.2vw, 34px)/1.1 var(--sc); color: var(--gold); margin: 4px 0 6px; }
+  .banner i { display: block; width: 160px; height: 1px; margin: 0 auto; background: linear-gradient(90deg, transparent, var(--gold), transparent); }
+  .who { display: block; font: 700 11px var(--sans); color: var(--ink-3); letter-spacing: .08em; text-transform: uppercase; margin-bottom: 4px; }
+  .feed > .you { align-self: flex-end; width: auto; max-width: min(560px, 90%); margin-right: max(0px, calc((100% - 780px) / 2)); background: #1f2b3e; border: 1px solid #34507a; color: #e6eefb; border-radius: 12px 12px 4px 12px; padding: 9px 14px; white-space: pre-wrap; font-size: 15px; }
   .you .who { color: #9fb8de; }
-  .dm { background: var(--page); color: var(--page-ink); border-radius: 4px 14px 14px 14px; padding: 16px 20px; box-shadow: 0 0 0 1px #3a3229; font-size: 17px; }
-  .dm.intro .who { color: #8a3b12; }
-  .dm :global(p:first-child) { margin-top: 0; }
-  .dm :global(p:last-child) { margin-bottom: 0; }
+  .dm { background: #1c1912; border: 1px solid #4a3d24; border-left: 3px solid var(--gold); border-radius: 4px 12px 12px 12px; padding: 12px 18px; }
+  .dm .who { color: #b8955a; }
+  .dm .prose { color: #eadfc8; font-size: 17px; }
+  .dm .prose :global(p:first-child) { margin-top: 0; }
+  .dm .prose :global(p:last-child) { margin-bottom: 0; }
+  .dm .prose :global(strong) { color: #f3e3bd; }
+  .dm .prose :global(em) { color: #d9c9a6; }
+  .dm .prose :global(a.internal) { color: var(--gold); border-color: var(--gold); }
+  .dm .prose :global(li::marker) { color: var(--gold); }
+  .dm .prose :global(blockquote) { border-color: #6b5426; color: #cdbd9a; }
+  .dm.live { border-style: dashed; }
+  .events { list-style: none; margin: -4px auto 0; padding: 0; display: grid; gap: 3px; justify-items: center; }
+  .events li { font-size: 13px; color: #d7c38f; background: #221d12; border: 1px solid #3f3420; border-radius: 999px; padding: 3px 12px; }
+  .events span { color: var(--gold); }
+  .rollcard { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: #20180f; border: 1px solid var(--ember); border-radius: 12px; padding: 12px 16px; }
+  .rollcard b { font: 700 18px var(--sc); color: var(--ink); }
+  .rollcard .who { color: var(--ember); }
+  .res { display: grid; justify-items: end; }
+  .res strong { font: 700 34px var(--sc); color: var(--gold); line-height: 1; }
+  .res span { font-size: 12px; color: var(--ink-2); }
+  .res.crit strong { color: #8fe3a8; }
+  .res.fum strong { color: #f0806a; }
+  .hint { font-size: 12px; color: var(--ink-3); margin: -8px 0 0; text-align: right; }
   .opts { display: flex; flex-wrap: wrap; gap: 8px; }
   .opts button { background: var(--bg-2); border: 1px solid #6b5426; color: var(--ink); border-radius: 999px; padding: 8px 14px; text-align: left; min-height: 40px; }
   .opts button:hover { border-color: var(--gold); }
   .opts b { color: var(--gold); margin-right: 4px; }
-  .live { outline: 1px dashed #b9a578; }
-  .grow { flex: 1; }
-  .connect { border-color: #6b5426; color: var(--gold); }
   .undo { font-size: 13px; color: var(--ink-3); margin: 0; }
   .link { background: none; border: 0; color: var(--gold); text-decoration: underline; padding: 0; }
-  .composer { border-top: 1px solid var(--line); background: var(--bg-2); padding: 12px clamp(14px, 4vw, 40px); display: grid; gap: 8px; }
-  .composer > * { width: 100%; max-width: 820px; margin-inline: auto; }
-  textarea, .search { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: 16px/1.45 var(--sans); color: var(--ink); resize: vertical; }
-  .search { min-height: 38px; padding: 0 10px; }
+  .composer { border-top: 1px solid var(--line); background: var(--bg-2); padding: 10px clamp(14px, 3vw, 36px); display: grid; gap: 8px; }
+  .composer > * { width: 100%; max-width: 780px; margin-inline: auto; }
+  textarea, .search { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font: 16px/1.45 var(--sans); color: var(--ink); resize: vertical; }
+  .search { min-height: 36px; padding: 0 10px; }
   .mono { font: 12px/1.4 ui-monospace, monospace; margin-top: 6px; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .row a.btn { display: inline-flex; align-items: center; text-decoration: none; color: var(--ink); }
+  .grow { flex: 1; }
+  .tray { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .tray button { min-height: 38px; padding: 0 9px; background: var(--bg-3); border: 0; border-right: 1px solid var(--line); font-size: 14px; }
+  .tray button:hover { color: var(--gold); }
+  .tray input { width: 74px; background: var(--bg); border: 0; border-right: 1px solid var(--line); padding: 0 8px; font-size: 14px; }
+  .tray button:last-child { border-right: 0; }
+  .connect { border-color: #6b5426; color: var(--gold); }
   .small { font-size: 13px; margin: 0; }
   .err { color: #f0a08a; margin: 0; font-size: 14px; }
   .ok { color: #8fd6a8; }
-  aside { border-left: 1px solid var(--line); background: var(--bg-2); overflow-y: auto; padding: 16px; display: grid; gap: 22px; align-content: start; }
-  h3 { font: 700 17px var(--sc); color: var(--gold); margin: 0 0 8px; }
-  aside section { display: grid; gap: 8px; }
-  .notes, .hits { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+
+  .side { border-left: 1px solid var(--line); background: var(--bg-2); display: grid; grid-template-rows: auto auto minmax(220px, 46%) auto minmax(0, 1fr); min-height: 0; }
+  .maphead { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .mapname { font: 700 15px var(--sc); color: var(--gold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .round { font-size: 13px; color: var(--ink-2); }
+  .icon { background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; min-width: 32px; height: 32px; display: inline-grid; place-items: center; color: var(--ink-2); text-decoration: none; padding: 0 8px; }
+  .mobile-only { display: none; }
+  .strip.empty { display: block; padding: 0; border: 0; }
+  .strip { display: flex; gap: 6px; padding: 6px 12px; overflow-x: auto; border-bottom: 1px solid var(--line); }
+  .chip { position: relative; flex: none; width: 38px; height: 38px; border-radius: 50%; border: 2px solid transparent; color: #fff; font-weight: 700; font-size: 13px; }
+  .chip.k-pc { background: #3d6fb0; } .chip.k-foe { background: #a83a30; } .chip.k-ally { background: #3c8a5f; } .chip.k-npc { background: #9a7c38; }
+  .chip.cur { border-color: #fff; box-shadow: 0 0 0 3px var(--ember); }
+  .chip.out { filter: grayscale(1) brightness(.6); }
+  .chip .ini { position: absolute; top: -6px; right: -8px; background: #111; border: 1px solid var(--gold); color: var(--gold); border-radius: 9px; font-size: 10px; padding: 0 4px; }
+  .map { min-height: 0; border-bottom: 1px solid var(--line); }
+  .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .tabs button { flex: 1; min-height: 40px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--ink-2); font-weight: 600; }
+  .tabs button.on { color: var(--gold); border-bottom-color: var(--gold); }
+  .panel { overflow-y: auto; padding: 14px; display: grid; gap: 18px; align-content: start; min-height: 0; }
+  h3 { font: 700 16px var(--sc); color: var(--gold); margin: 0 0 6px; }
+  .panel section { display: grid; gap: 6px; }
+  .quests, .notes, .hits { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .quests label, .notes label, .chk { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; }
+  .quests li.done label { color: var(--ink-3); text-decoration: line-through; }
   .notes li { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
-  .notes label, .chk { display: flex; gap: 8px; align-items: center; font-size: 14px; }
   .hits button { background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; width: 100%; text-align: left; }
+  .journal { white-space: pre-wrap; font: 14px/1.5 var(--serif); background: var(--bg); padding: 10px; border-radius: 8px; margin: 0; max-height: 260px; overflow: auto; }
   details summary { cursor: pointer; font-size: 13px; color: var(--ink-2); }
-  @media (max-width: 900px) {
+
+  @media (max-width: 1000px) {
     .play { grid-template-columns: 1fr; height: auto; }
     .main { grid-template-rows: auto auto; }
     .feed { overflow: visible; }
     .composer { position: sticky; bottom: 0; z-index: 5; }
-    aside { border-left: 0; border-top: 1px solid var(--line); }
+    .side { border-left: 0; border-top: 1px solid var(--line); grid-template-rows: auto auto auto auto auto; }
+    .map { height: 55vh; }
+    .map.hidden { display: none; }
+    .mobile-only { display: inline-grid; }
+    .panel { overflow: visible; }
   }
 </style>

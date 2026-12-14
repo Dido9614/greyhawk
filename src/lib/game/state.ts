@@ -30,6 +30,7 @@ export interface Hero {
   initBonus?: number
   /** D&D Beyond character id, when the hero was imported from there. */
   ddbId?: number
+  xp?: number
 }
 
 export interface Token {
@@ -84,6 +85,18 @@ export interface Fog {
   ops: FogOp[]
 }
 
+export interface Quest {
+  text: string
+  done: boolean
+}
+
+/** A check the DM asked for; the site shows it as a dice card until the next turn. */
+export interface RollRequest {
+  label: string
+  formula: string // "d20+5", "2d6+3"
+  mode?: 'adv' | 'dis'
+}
+
 export interface LogEntry {
   t: string // ISO time
   text: string
@@ -94,6 +107,11 @@ export interface GameState {
   updated: string
   /** Where the hero is and what is happening, in a few sentences. */
   scene: string
+  /** Short name of the place, shown as a scene title. */
+  location: string
+  objective: string
+  quests: Quest[]
+  roll: RollRequest | null
   hero: Hero
   battle: Battle
   calib: Record<string, Calibration>
@@ -107,6 +125,10 @@ export function emptyGame(): GameState {
     version: 1,
     updated: new Date().toISOString(),
     scene: '',
+    location: '',
+    objective: '',
+    quests: [],
+    roll: null,
     hero: { name: 'Герой', hp: 10, maxHp: 10, tempHp: 0, ac: 10, speed: 30, resources: [], conditions: [], notes: '' },
     battle: { map: null, round: 1, turn: null, tokens: [], areas: [] },
     calib: {},
@@ -129,6 +151,12 @@ export function parseGame(text: string): GameState {
     version: 1,
     updated: str(raw.updated, base.updated),
     scene: str(raw.scene),
+    location: str(raw.location),
+    objective: str(raw.objective),
+    quests: Array.isArray(raw.quests) ? raw.quests.filter((q) => q && typeof q.text === 'string').map((q) => ({ text: q.text, done: q.done === true })) : [],
+    roll: raw.roll && typeof raw.roll === 'object' && typeof (raw.roll as RollRequest).formula === 'string'
+      ? { label: str((raw.roll as RollRequest).label, 'Хвърляне'), formula: (raw.roll as RollRequest).formula, ...(['adv', 'dis'].includes((raw.roll as RollRequest).mode as string) ? { mode: (raw.roll as RollRequest).mode } : {}) }
+      : null,
     hero: {
       name: str(h.name, base.hero.name),
       hp: num(h.hp, base.hero.hp),
@@ -143,6 +171,7 @@ export function parseGame(text: string): GameState {
       notes: str(h.notes),
       ...(typeof h.initBonus === 'number' ? { initBonus: h.initBonus } : {}),
       ...(typeof h.ddbId === 'number' ? { ddbId: h.ddbId } : {}),
+      ...(typeof h.xp === 'number' ? { xp: h.xp } : {}),
     },
     battle: {
       map: typeof b.map === 'string' ? b.map : null,

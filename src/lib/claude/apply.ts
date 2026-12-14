@@ -1,7 +1,12 @@
-import { addLog, newTokenId, type GameState, type Token, type TokenKind } from '../game/state'
+import { addLog, newTokenId, type GameState, type Quest, type RollRequest, type Token, type TokenKind } from '../game/state'
 
 export interface Changes {
   scene?: string
+  location?: string
+  objective?: string
+  quests?: Quest[]
+  xp?: number
+  roll?: RollRequest | null
   hero?: { hp?: number; tempHp?: number; conditions?: string[]; resources?: Record<string, number> }
   tokens?: Record<string, Partial<Pick<Token, 'x' | 'y' | 'hp' | 'maxHp' | 'cond' | 'hidden' | 'name' | 'speed'>>>
   add?: Partial<Token>[]
@@ -35,6 +40,17 @@ export function describe(game: GameState, c: Changes): string[] {
   const out: string[] = []
   const h = game.hero
   if (typeof c.scene === 'string' && c.scene.trim()) out.push('Нова сцена: ' + c.scene.trim())
+  if (typeof c.location === 'string' && c.location.trim() && c.location.trim() !== game.location) out.push('Място: ' + c.location.trim())
+  if (typeof c.objective === 'string' && c.objective.trim() !== game.objective) out.push('Цел: ' + (c.objective.trim() || 'няма'))
+  if (Array.isArray(c.quests)) {
+    for (const q of c.quests) {
+      const old = game.quests.find((x) => x.text === q?.text)
+      if (!old) out.push('Нов куест: ' + q.text)
+      else if (!old.done && q.done) out.push('Изпълнен куест: ' + q.text)
+    }
+  }
+  if (isNum(c.xp) && c.xp) out.push(`${c.xp > 0 ? '+' : ''}${c.xp} XP`)
+  if (c.roll && typeof c.roll.formula === 'string') out.push(`Хвърли: ${c.roll.label ?? ''} ${c.roll.formula}${c.roll.mode === 'adv' ? ' с предимство' : c.roll.mode === 'dis' ? ' с неизгода' : ''}`.replace(/\s+/g, ' '))
   if (c.hero) {
     if (isNum(c.hero.hp) && c.hero.hp !== h.hp) out.push(`${h.name}: HP ${h.hp} → ${c.hero.hp}`)
     if (isNum(c.hero.tempHp) && c.hero.tempHp !== h.tempHp) out.push(`${h.name}: временни HP ${h.tempHp} → ${c.hero.tempHp}`)
@@ -82,6 +98,16 @@ const COLORS: Record<TokenKind, string> = { pc: '#4f9cf0', foe: '#d94a3d', ally:
 export function applyChanges(game: GameState, c: Changes) {
   const h = game.hero
   if (typeof c.scene === 'string' && c.scene.trim()) game.scene = c.scene.trim()
+  if (typeof c.location === 'string' && c.location.trim()) game.location = c.location.trim()
+  if (typeof c.objective === 'string') game.objective = c.objective.trim()
+  if (Array.isArray(c.quests)) game.quests = c.quests.filter((q) => q && typeof q.text === 'string' && q.text.trim()).map((q) => ({ text: q.text.trim(), done: q.done === true }))
+  if (isNum(c.xp) && c.xp) {
+    h.xp = Math.max(0, (h.xp ?? 0) + Math.round(c.xp))
+    addLog(game, `${h.name}: ${c.xp > 0 ? '+' : ''}${c.xp} XP (общо ${h.xp})`)
+  }
+  game.roll = c.roll && typeof c.roll.formula === 'string'
+    ? { label: String(c.roll.label ?? 'Хвърляне'), formula: c.roll.formula, ...(c.roll.mode === 'adv' || c.roll.mode === 'dis' ? { mode: c.roll.mode } : {}) }
+    : null
   if (c.hero) {
     if (isNum(c.hero.hp)) h.hp = Math.max(0, Math.min(h.maxHp, Math.round(c.hero.hp)))
     if (isNum(c.hero.tempHp)) h.tempHp = Math.max(0, Math.round(c.hero.tempHp))

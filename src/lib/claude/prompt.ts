@@ -114,11 +114,16 @@ export function tableSummary(game: GameState): string {
 
 export function heroSummary(game: GameState): string {
   const h = game.hero
+  const quests = game.quests.length ? 'Куестове: ' + game.quests.map((q) => (q.done ? '[x] ' : '[ ] ') + q.text).join('; ') : ''
   const res = h.resources.map((r) => `${r.name} ${r.cur}/${r.max}`).join(', ')
   return [
     `${h.name}: ${h.hp}/${h.maxHp} HP${h.tempHp ? ` (+${h.tempHp} временни)` : ''}, AC ${h.ac}, скорост ${h.speed} ф.`,
     res && `Ресурси: ${res}`,
     h.conditions.length ? `Състояния: ${h.conditions.join(', ')}` : '',
+    typeof h.xp === 'number' ? `XP: ${h.xp}` : '',
+    game.location ? `Място: ${game.location}` : '',
+    game.objective ? `Цел: ${game.objective}` : '',
+    quests,
     h.notes,
   ]
     .filter(Boolean)
@@ -127,6 +132,11 @@ export function heroSummary(game: GameState): string {
 
 export const SCHEMA = `{
   "scene": "1–3 изречения: къде е героят и какво става сега",
+  "location": "кратко име на мястото, само ако се смени (напр. Мазето на участъка)",
+  "objective": "текущата цел на героя, ако се промени",
+  "quests": [ { "text": "куест", "done": false } ],
+  "xp": 50,
+  "roll": { "label": "Сплашване", "formula": "d20+1", "mode": "adv" },
   "hero": { "hp": 24, "tempHp": 0, "conditions": ["отровен"], "resources": { "Action Surge": 0 } },
   "tokens": { "<id>": { "x": 5, "y": 4, "hp": 3, "cond": "повален", "hidden": false } },
   "add": [ { "id": "kultist-2", "name": "Култист", "kind": "foe", "x": 3, "y": 2, "hp": 9, "maxHp": 9, "speed": 30 } ],
@@ -163,7 +173,7 @@ export function buildPromptParts(i: PromptInput): { system: string; user: string
   const out: string[] = []
   system.push(
     `Ти си ДМ на соло игра по D&D 2024 в света на Грейхоук (576 CY). Отговаряй на български.`,
-    `Стил: кратко и живо описание (до ~200 думи), реакциите на NPC-тата, после 3–5 опции, всяка на отделен ред като „1. …“, „2. …“ (играчът може да отговори само с номер). Когато трябва хвърляне, кажи точно какво да хвърли играчът (умение или атака и модификатор). За NPC-тата хвърляш ти и показваш резултата. Не издавай тайните направо; разкривай ги чрез улики.`,
+    `Стил: кратко и живо описание (до ~200 думи), реакциите на NPC-тата, после 3–5 опции, всяка на отделен ред като „1. …“, „2. …“ (играчът може да отговори само с номер). Когато трябва хвърляне от играча, сложи го в "roll" (formula като d20+5 или 2d6+3; mode adv/dis при предимство/неизгода; трудността не я казвай) и спри разказа там, докато играчът хвърли. За NPC-тата хвърляш ти и показваш резултата. "quests" е целият списък (със старите), "xp" е спечеленото в този ход. Не издавай тайните направо; разкривай ги чрез улики.`,
     `Накрая добави блок \`\`\`игра с JSON само с това, което се промени (пропусни ненужните полета). Позициите са в квадрати (x — колона, y — ред). Схема:\n\`\`\`\n${SCHEMA}\n\`\`\``,
   )
   if (rules) system.push(`## Правила на масата\n${rules}`)

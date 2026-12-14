@@ -14,7 +14,14 @@ export interface StoryTurn {
   actor: string
   player: string
   dm: string
+  /** Scene title, when this turn moved to a new place. */
+  scene?: string
+  /** "Промени на масата" items, shown as small event lines. */
+  events: string[]
 }
+
+const SCENE_RE = /^### Сцена: (.+)\n+/
+const EVENTS_RE = /\n*\*Промени на масата:\*\s*([^\n]*)\s*$/
 
 const HEAD_RE = /^## Ход (\d+)(?: · ([^\n]*))?$/m
 
@@ -30,12 +37,24 @@ export function parseStory(md: string): StoryTurn[] {
     while (i < lines.length && lines[i].startsWith('>')) quote.push(lines[i++].replace(/^>\s?/, ''))
     const q = quote.join('\n').trim()
     const am = /^\*\*([^*]+):\*\*\s*/.exec(q)
+    let dm = lines.slice(i).join('\n').replace(/\n---\s*$/, '').trim()
+    let scene: string | undefined
+    const sm = SCENE_RE.exec(dm)
+    if (sm) {
+      scene = sm[1].trim()
+      dm = dm.slice(sm[0].length)
+    }
+    const em = EVENTS_RE.exec(dm)
+    const events = em ? em[1].split(' · ').map((e) => e.trim()).filter(Boolean) : []
+    if (em) dm = dm.slice(0, em.index).trim()
     out.push({
       n: Number(m[1]),
       when: (m[2] ?? '').trim(),
       actor: am ? am[1].trim() : '',
       player: am ? q.slice(am[0].length).trim() : q,
-      dm: lines.slice(i).join('\n').replace(/\n---\s*$/, '').trim(),
+      dm,
+      ...(scene ? { scene } : {}),
+      events,
     })
   }
   return out
@@ -48,14 +67,16 @@ const quoteBlock = (text: string) =>
     .map((l) => ('> ' + l).trimEnd())
     .join('\n')
 
-export function formatTurn(t: Omit<StoryTurn, 'when'> & { when?: Date | string }): string {
+export function formatTurn(t: Omit<StoryTurn, 'when' | 'events'> & { when?: Date | string; events?: string[] }): string {
   const when = t.when instanceof Date || t.when === undefined
     ? (t.when ?? new Date()).toLocaleString('bg-BG', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })
     : t.when
-  return `## Ход ${t.n} · ${when}\n${quoteBlock(`**${t.actor}:** ${t.player || '(продължава)'}`)}\n\n${t.dm.trim()}\n`
+  const scene = t.scene ? `### Сцена: ${t.scene}\n\n` : ''
+  const events = t.events?.length ? `\n\n*Промени на масата:* ${t.events.join(' · ')}` : ''
+  return `## Ход ${t.n} · ${when}\n${quoteBlock(`**${t.actor}:** ${t.player || '(продължава)'}`)}\n\n${scene}${t.dm.trim()}${events}\n`
 }
 
-export function appendTurn(md: string, t: { actor: string; player: string; dm: string; when?: Date }): { text: string; n: number } {
+export function appendTurn(md: string, t: { actor: string; player: string; dm: string; when?: Date; scene?: string; events?: string[] }): { text: string; n: number } {
   const turns = parseStory(md)
   const n = (turns.at(-1)?.n ?? 0) + 1
   const head = md.trim() ? md.replace(/\s*$/, '\n\n') : '---\nпринадлежи:\n  - DM\n---\n# Разказ на соло играта\n\n'
