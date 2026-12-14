@@ -1,4 +1,4 @@
-import { addLog, type GameState, type Reset, type Resource } from '../game/state'
+import { addLog, COINS, type GameState, type Item, type Money, type Reset, type Resource } from '../game/state'
 
 /** What we take from a D&D Beyond character (character-service v5 JSON). */
 export interface DdbHero {
@@ -15,7 +15,24 @@ export interface DdbHero {
   classes: string
   resources: Resource[]
   conditions: string[]
+  prof: number
+  saves: Record<string, number>
+  skills: Record<string, number>
+  weaponProfs: string[]
+  duel: number
+  inventory: Item[]
+  money: Money
 }
+
+/** The 18 skills: D&D Beyond slug → Bulgarian name and ability. */
+export const SKILLS: [string, string, number][] = [
+  ['acrobatics', 'Акробатика', 1], ['animal-handling', 'Работа с животни', 4], ['arcana', 'Магия', 3], ['athletics', 'Атлетика', 0],
+  ['deception', 'Измама', 5], ['history', 'История', 3], ['insight', 'Проницателност', 4], ['intimidation', 'Сплашване', 5],
+  ['investigation', 'Разследване', 3], ['medicine', 'Медицина', 4], ['nature', 'Природа', 3], ['perception', 'Възприятие', 4],
+  ['performance', 'Изпълнение', 5], ['persuasion', 'Убеждаване', 5], ['religion', 'Религия', 3], ['sleight-of-hand', 'Ловкост на ръцете', 1],
+  ['stealth', 'Промъкване', 1], ['survival', 'Оцеляване', 4],
+]
+const MARTIAL_CLASSES = ['barbarian', 'fighter', 'paladin', 'ranger']
 
 type Json = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -131,6 +148,29 @@ export function parseDdb(input: string | Json): DdbHero {
     resources.push({ name: `Клетки на пакта (${ORDINAL[lvl]} ниво)`, max: count, cur: Math.max(0, count - used), reset: 'short' })
   }
 
+  // Saving throws and skills: ability modifier, plus proficiency (doubled for expertise), plus flat bonuses.
+  const has = (type: string, sub: string) => mods.some((m) => m.type === type && m.subType === sub)
+  const saves: Record<string, number> = {}
+  STAT_KEYS.forEach((key, i) => {
+    saves[STAT_BG[i]] = mod(scores[i]) + (has('proficiency', `${key}-saving-throws`) ? prof : 0) + sum('bonus', `${key}-saving-throws`) + sum('bonus', 'saving-throws')
+  })
+  const jack = has('half-proficiency', 'ability-checks')
+  const skills: Record<string, number> = {}
+  for (const [slug, bg, ab] of SKILLS) {
+    const p = has('expertise', slug) ? prof * 2 : has('proficiency', slug) ? prof : jack || has('half-proficiency', slug) ? Math.floor(prof / 2) : 0
+    skills[bg] = mod(scores[ab]) + p + sum('bonus', slug) + sum('bonus', 'ability-checks')
+  }
+  const weaponProfs = ['simple', 'martial'].filter((c) => has('proficiency', `${c}-weapons`))
+  if (!weaponProfs.length) {
+    weaponProfs.push('simple')
+    if ((d.classes as Json[]).some((c) => MARTIAL_CLASSES.includes(String(c.definition?.name ?? '').toLowerCase()))) weaponProfs.push('martial')
+  }
+  const duel = sum('damage', 'one-handed-melee-attacks')
+  const inventory: Item[] = ((d.inventory ?? []) as Json[])
+    .filter((i) => i.definition?.name)
+    .map((i) => ({ name: String(i.definition.name), qty: Math.max(1, n(i.quantity, 1)), ...(i.equipped ? { equipped: true } : {}) }))
+  const money = Object.fromEntries(COINS.map((k) => [k, n(d.currencies?.[k])])) as unknown as Money
+
   const conditions = ((d.conditions ?? []) as Json[]).map((c) => (c.id === 4 ? `изтощение ${n(c.level, 1)}` : CONDITIONS[c.id])).filter(Boolean) as string[]
 
   return {
@@ -142,6 +182,7 @@ export function parseDdb(input: string | Json): DdbHero {
     classes: (d.classes as Json[]).map((c) => `${c.definition?.name ?? '?'}${c.subclassDefinition?.name ? ` (${c.subclassDefinition.name})` : ''} ${c.level}`).join(' / '),
     resources,
     conditions,
+    prof, saves, skills, weaponProfs, duel, inventory, money,
   }
 }
 
@@ -162,6 +203,10 @@ export function diffHero(game: GameState, h: DdbHero): string[] {
   if (cur.ac !== h.ac) out.push(`AC: ${cur.ac} → ${h.ac}`)
   if (cur.speed !== h.speed) out.push(`Скорост: ${cur.speed} → ${h.speed}`)
   if ((cur.initBonus ?? 0) !== h.initBonus) out.push(`Инициатива: ${fmt(cur.initBonus ?? 0)} → ${fmt(h.initBonus)}`)
+  const newItems = h.inventory.filter((i) => !cur.inventory.some((x) => x.name.toLowerCase() === i.name.toLowerCase()))
+  if (newItems.length) out.push('Снаряжение: ' + newItems.map((i) => i.name + (i.qty > 1 ? ' ×' + i.qty : '')).join(', '))
+  if (COINS.some((k) => cur.money[k] !== h.money[k]) && COINS.every((k) => !cur.money[k])) out.push('Пари: ' + COINS.filter((k) => h.money[k]).map((k) => `${h.money[k]} ${k.toUpperCase()}`).join(', '))
+  if (!cur.skills) out.push('Умения, спасителни хвърляния и атаки за хвърляне с един клик')
   for (const r of h.resources) {
     const old = cur.resources.find((x) => sameResource(x.name, r.name))
     if (!old) out.push(`Нов ресурс: ${r.name} ${r.cur}/${r.max}`)
@@ -193,6 +238,23 @@ export function importHero(game: GameState, h: DdbHero) {
     else g.resources.push(r)
   }
   for (const c of h.conditions) if (!g.conditions.includes(c)) g.conditions.push(c)
+  g.scores = { ...h.scores }
+  g.prof = h.prof
+  g.saves = h.saves
+  g.skills = h.skills
+  g.weaponProfs = h.weaponProfs
+  if (h.duel) g.duel = h.duel
+  else delete g.duel
+  // Items: the sheet's items are added or re-equipped; items gained in play stay.
+  for (const it of h.inventory) {
+    const old = g.inventory.find((x) => x.name.toLowerCase() === it.name.toLowerCase())
+    if (old) {
+      if (it.equipped) old.equipped = true
+      else delete old.equipped
+    } else g.inventory.push({ ...it })
+  }
+  // Money from the sheet only while the table has none (afterwards the DM keeps it).
+  if (COINS.every((k) => !g.money[k])) g.money = { ...h.money }
   const pc = game.battle.tokens.find((t) => t.kind === 'pc' && (t.name === oldName || t.name === h.name))
   if (pc) {
     pc.name = g.name

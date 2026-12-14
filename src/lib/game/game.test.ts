@@ -6,7 +6,7 @@ import { GameStore } from './store.svelte'
 
 function sample(): GameState {
   const g = emptyGame()
-  g.hero = { name: 'Балмонд', hp: 31, maxHp: 31, tempHp: 5, ac: 15, speed: 30, conditions: [], notes: '', resources: [
+  g.hero = { name: 'Балмонд', hp: 31, maxHp: 31, tempHp: 5, ac: 15, speed: 30, conditions: [], notes: '', inventory: [], money: { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 }, resources: [
     { name: 'Action Surge', cur: 0, max: 1, reset: 'short' },
     { name: 'Клетки 1-во ниво', cur: 0, max: 2, reset: 'long' },
   ] }

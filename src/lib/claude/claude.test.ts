@@ -49,7 +49,7 @@ async function vault() {
 
 function game(): GameState {
   const g = emptyGame()
-  g.hero = { name: 'Балмонд', hp: 31, maxHp: 31, tempHp: 0, ac: 15, speed: 30, conditions: [], notes: '', resources: [{ name: 'Action Surge', cur: 1, max: 1, reset: 'short' }] }
+  g.hero = { name: 'Балмонд', hp: 31, maxHp: 31, tempHp: 0, ac: 15, speed: 30, conditions: [], notes: '', inventory: [], money: { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 }, resources: [{ name: 'Action Surge', cur: 1, max: 1, reset: 'short' }] }
   g.battle.tokens = [
     { id: 'balmond', name: 'Балмонд', kind: 'pc', x: 5, y: 6, size: 1, hp: 31, maxHp: 31, speed: 30, moved: 0, cond: '' },
     { id: 'verisa', name: 'Вериса', kind: 'foe', x: 5, y: 3, size: 1, hp: 6, maxHp: 22, speed: 30, moved: 0, cond: 'в окови' },

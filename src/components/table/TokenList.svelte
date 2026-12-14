@@ -1,6 +1,7 @@
 <script lang="ts">
   import { addLog, endTurn, newTokenId, setTokenHp, type Token, type TokenKind } from '../../lib/game/state'
   import type { GameStore } from '../../lib/game/store.svelte'
+  import { noteHref } from '../../lib/vault/render'
 
   let { store, selected = $bindable(), oncenter, spawnCell }: { store: GameStore; selected: string | null; oncenter: (t: Token) => void; spawnCell: () => [number, number] } = $props()
 
@@ -84,6 +85,7 @@
         <div class="top">
           <button class="dot" style="background:{t.color ?? COLORS[t.kind]}" aria-label="Покажи {t.name} на картата" onclick={() => { selected = t.id; oncenter(t) }}></button>
           <button class="nm" onclick={() => { selected = t.id; oncenter(t) }}>{t.name}</button>
+          {#if t.stat}<a class="mini stat" href={noteHref(t.stat)} title="Статблок: {t.stat.split('/').pop()?.replace(/\.md$/, '')}" aria-label="Статблок на {t.name}">📖</a>{/if}
           <span class="mv" class:over={left < 0}>{t.moved}/{t.speed} ф.</span>
         </div>
         <div class="row">
@@ -136,4 +138,5 @@
   form label { display: grid; gap: 2px; font-size: 12px; color: var(--ink-3); }
   form .btn { align-self: end; }
   .err { color: #f0a08a; margin: 0; font-size: 13px; }
+  .stat { display: inline-grid; place-items: center; text-decoration: none; }
 </style>

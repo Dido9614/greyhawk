@@ -1,4 +1,4 @@
-import { addCompanion, addLog, newTokenId, removeCompanion, setCompanionHp, type Companion, type GameState, type Quest, type RollRequest, type Token, type TokenKind } from '../game/state'
+import { addCompanion, addLog, changeItems, changeMoney, COINS, d20, ensurePartyTokens, moneyText, newTokenId, removeCompanion, setCompanionHp, setMap, type Companion, type GameState, type Money, type Quest, type RollRequest, type Token, type TokenKind } from '../game/state'
 
 export interface Changes {
   scene?: string
@@ -9,7 +9,12 @@ export interface Changes {
   roll?: RollRequest | null
   join?: (Partial<Companion> & { name: string })[]
   leave?: string[]
-  party?: Record<string, Partial<Pick<Companion, 'hp' | 'cond' | 'role' | 'ac' | 'maxHp'>>>
+  party?: Record<string, Partial<Pick<Companion, 'hp' | 'cond' | 'role' | 'ac' | 'maxHp' | 'bond' | 'bondNote' | 'stat'>>>
+  gain?: ItemChange[]
+  lose?: ItemChange[]
+  money?: Partial<Record<keyof Money, number>>
+  /** File name of a battle map in the vault (the site turns it into a path before applying). */
+  map?: string
   hero?: { hp?: number; tempHp?: number; conditions?: string[]; resources?: Record<string, number> }
   tokens?: Record<string, Partial<Pick<Token, 'x' | 'y' | 'hp' | 'maxHp' | 'cond' | 'hidden' | 'name' | 'speed'>>>
   add?: Partial<Token>[]
@@ -19,6 +24,14 @@ export interface Changes {
   turn?: string | null
   log?: string[]
   journal?: string
+}
+
+export interface ItemChange {
+  name: string
+  qty?: number
+  /** English SRD name, when the item is named differently in the story. */
+  srd?: string
+  note?: string
 }
 
 const FENCE_OPEN = /```[ \t]*(игра|json|game)?[ \t]*\r?\n(?=\s*\{)/gi
@@ -62,6 +75,7 @@ export function extractChanges(reply: string): { changes: Changes | null; error?
 }
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const signedBond = (n: number) => (n > 0 ? '+' + n : String(n))
 
 /** Human-readable list of what applying the changes will do. */
 export function describe(game: GameState, c: Changes): string[] {
@@ -115,9 +129,21 @@ export function describe(game: GameState, c: Changes): string[] {
     const bits: string[] = []
     if (isNum(p.hp) && p.hp !== m.hp) bits.push(`HP ${m.hp} → ${p.hp}`)
     if (typeof p.cond === 'string' && p.cond !== m.cond) bits.push(`състояния: ${p.cond || 'няма'}`)
+    if (isNum(p.bond) && p.bond !== (m.bond ?? 0)) bits.push(`отношение ${signedBond(m.bond ?? 0)} → ${signedBond(p.bond)}${p.bondNote ? ` (${p.bondNote})` : ''}`)
     if (bits.length) out.push(`${m.name}: ${bits.join(', ')}`)
   }
-  for (const a of c.add ?? []) out.push(`Нов жетон: ${a.name ?? '?'} в (${a.x ?? 0},${a.y ?? 0})`)
+  for (const a of c.add ?? []) out.push(`Нов жетон: ${a.name ?? '?'} в (${a.x ?? 0},${a.y ?? 0})${a.stat ? ` (статблок ${a.stat.split('/').pop()!.replace(/\.md$/, '')})` : ''}`)
+  for (const it of c.gain ?? []) if (it?.name) out.push(`Получаваш: ${it.name}${(it.qty ?? 1) !== 1 ? ' ×' + it.qty : ''}`)
+  for (const it of c.lose ?? []) {
+    if (!it?.name) continue
+    const has = game.hero.inventory.some((i) => i.name.toLowerCase() === it.name.trim().toLowerCase())
+    out.push(has ? `Губиш: ${it.name}${(it.qty ?? 1) !== 1 ? ' ×' + it.qty : ''}` : `Няма „${it.name}“ в инвентара`)
+  }
+  if (c.money && typeof c.money === 'object') {
+    const parts = COINS.filter((k) => isNum(c.money![k]) && c.money![k]).map((k) => `${c.money![k]! > 0 ? '+' : ''}${c.money![k]} ${k.toUpperCase()}`)
+    if (parts.length) out.push('Пари: ' + parts.join(', '))
+  }
+  if (typeof c.map === 'string' && c.map && c.map !== game.battle.map) out.push('Нова карта: ' + c.map.split('/').pop()!.replace(/\.\w+$/, ''))
   for (const id of c.remove ?? []) {
     const cur = game.battle.tokens.find((k) => k.id === id)
     out.push(cur ? `Маха се: ${cur.name}` : `Няма жетон „${id}“ за махане`)
@@ -182,6 +208,13 @@ export function applyChanges(game: GameState, c: Changes) {
     if (!j?.name || game.party.some((m) => m.name === j.name.trim())) continue
     const hp = isNum(j.hp) ? j.hp : isNum(j.maxHp) ? j.maxHp : 10
     addCompanion(game, { id: typeof j.id === 'string' ? j.id : undefined, name: j.name, role: typeof j.role === 'string' ? j.role : '', hp, maxHp: isNum(j.maxHp) ? j.maxHp : hp, ac: isNum(j.ac) ? j.ac : 12, note: typeof j.note === 'string' ? j.note : undefined })
+    const m = game.party.at(-1)!
+    if (typeof j.stat === 'string' && j.stat) {
+      m.stat = j.stat
+      const t = game.battle.tokens.find((k) => k.id === m.id)
+      if (t) t.stat = j.stat
+    }
+    if (isNum(j.bond)) m.bond = Math.max(-3, Math.min(3, Math.round(j.bond)))
   }
   for (const id of c.leave ?? []) removeCompanion(game, id, true)
   for (const [id, p] of Object.entries(c.party ?? {})) {
@@ -196,6 +229,13 @@ export function applyChanges(game: GameState, c: Changes) {
     }
     if (typeof p.role === 'string') m.role = p.role
     if (isNum(p.ac)) m.ac = p.ac
+    if (isNum(p.bond)) {
+      const b = Math.max(-3, Math.min(3, Math.round(p.bond)))
+      if (b !== (m.bond ?? 0)) addLog(game, `${m.name}: отношение ${signedBond(m.bond ?? 0)} → ${signedBond(b)}${typeof p.bondNote === 'string' && p.bondNote ? ` (${p.bondNote})` : ''}`)
+      m.bond = b
+    }
+    if (typeof p.bondNote === 'string') m.bondNote = p.bondNote.slice(0, 200)
+    if (typeof p.stat === 'string' && p.stat) m.stat = p.stat
   }
   for (const a of c.add ?? []) {
     const name = String(a.name ?? 'Нов').trim() || 'Нов'
@@ -212,6 +252,8 @@ export function applyChanges(game: GameState, c: Changes) {
       moved: 0, cond: typeof a.cond === 'string' ? a.cond : '',
       hidden: a.hidden === true || undefined,
       color: COLORS[kind],
+      ...(typeof a.stat === 'string' && a.stat ? { stat: a.stat } : {}),
+      ...(isNum(a.initBonus) ? { initBonus: a.initBonus } : {}),
     })
   }
   if (Array.isArray(c.remove)) game.battle.tokens = game.battle.tokens.filter((t) => !c.remove!.includes(t.id))
@@ -219,9 +261,42 @@ export function applyChanges(game: GameState, c: Changes) {
     game.battle.round = Math.round(c.round)
     for (const t of game.battle.tokens) t.moved = 0
   }
+  if (typeof c.map === 'string' && c.map && c.map !== game.battle.map) {
+    setMap(game, c.map)
+    ensurePartyTokens(game)
+  }
+  for (const it of c.gain ?? []) {
+    if (!it?.name) continue
+    const qty = isNum(it.qty) ? Math.round(it.qty) : 1
+    changeItems(game, it.name, qty, it.note ?? it.srd)
+    addLog(game, `Получава: ${it.name}${qty !== 1 ? ' ×' + qty : ''}`)
+  }
+  for (const it of c.lose ?? []) {
+    if (!it?.name) continue
+    const qty = isNum(it.qty) ? Math.round(it.qty) : 1
+    if (changeItems(game, it.name, -qty)) addLog(game, `Губи: ${it.name}${qty !== 1 ? ' ×' + qty : ''}`)
+  }
+  if (c.money && typeof c.money === 'object' && COINS.some((k) => isNum(c.money![k]) && c.money![k])) {
+    changeMoney(game, c.money)
+    addLog(game, `Пари: ${moneyText(game.hero.money)}`)
+  }
+  const initGiven = Object.keys(c.init ?? {}).length > 0
   for (const [id, v] of Object.entries(c.init ?? {})) {
     const t = game.battle.tokens.find((k) => k.id === id)
     if (t && isNum(v)) t.init = Math.round(v)
+  }
+  // When the DM starts or joins a fight, companions without initiative roll their own.
+  if (initGiven) {
+    ensurePartyTokens(game)
+    const rolled: string[] = []
+    for (const m of game.party) {
+      const t = game.battle.tokens.find((k) => k.id === m.id)
+      if (!t || typeof t.init === 'number' || m.hp <= 0) continue
+      const r = d20()
+      t.init = r + (t.initBonus ?? 0)
+      rolled.push(`${t.name} ${r}${t.initBonus ? (t.initBonus > 0 ? '+' : '') + t.initBonus : ''} = ${t.init}`)
+    }
+    if (rolled.length) addLog(game, 'Инициатива на спътниците: ' + rolled.join(', '))
   }
   if (typeof c.turn === 'string' && game.battle.tokens.some((k) => k.id === c.turn) && c.turn !== game.battle.turn) {
     game.battle.turn = c.turn

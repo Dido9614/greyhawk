@@ -31,7 +31,38 @@ export interface Hero {
   /** D&D Beyond character id, when the hero was imported from there. */
   ddbId?: number
   xp?: number
+  /** Ability scores by Bulgarian abbreviation (СИЛ, ЛОВ…), proficiency bonus, saves and skills, from D&D Beyond. */
+  scores?: Record<string, number>
+  prof?: number
+  saves?: Record<string, number>
+  skills?: Record<string, number>
+  /** 'simple' / 'martial' weapon proficiency. */
+  weaponProfs?: string[]
+  /** Extra damage of one-handed melee attacks (Dueling). */
+  duel?: number
+  inventory: Item[]
+  money: Money
 }
+
+/** Something the hero carries. `note` links to the item's note in the vault (the SRD 2024). */
+export interface Item {
+  name: string
+  qty: number
+  note?: string
+  equipped?: boolean
+  /** Hand-set attack bonus and damage, when the computed ones are wrong. */
+  hit?: number
+  dmg?: string
+}
+
+export interface Money {
+  cp: number
+  sp: number
+  ep: number
+  gp: number
+  pp: number
+}
+export const COINS = ['pp', 'gp', 'ep', 'sp', 'cp'] as const
 
 export interface Token {
   id: string
@@ -50,6 +81,8 @@ export interface Token {
   initBonus?: number
   /** Initiative roll; tokens without one are not in the turn order. */
   init?: number
+  /** Statblock note in the vault (SRD Monster Manual or the adventure's). */
+  stat?: string
 }
 
 export interface Area {
@@ -96,6 +129,11 @@ export interface Companion {
   cond: string
   /** Vault note about this NPC, sent to the DM with every turn. */
   note?: string
+  /** Statblock note for combat. */
+  stat?: string
+  /** How the companion feels about the hero: −3 (hostile) … +3 (devoted). */
+  bond?: number
+  bondNote?: string
 }
 
 export interface Quest {
@@ -144,7 +182,7 @@ export function emptyGame(): GameState {
     quests: [],
     roll: null,
     party: [],
-    hero: { name: 'Герой', hp: 10, maxHp: 10, tempHp: 0, ac: 10, speed: 30, resources: [], conditions: [], notes: '' },
+    hero: { name: 'Герой', hp: 10, maxHp: 10, tempHp: 0, ac: 10, speed: 30, resources: [], conditions: [], notes: '', inventory: [], money: { cp: 0, sp: 0, ep: 0, gp: 0, pp: 0 } },
     battle: { map: null, round: 1, turn: null, tokens: [], areas: [] },
     calib: {},
     fog: {},
@@ -155,6 +193,21 @@ export function emptyGame(): GameState {
 
 const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
 const str = (v: unknown, d = '') => (typeof v === 'string' ? v : d)
+function numRecord(v: unknown): Record<string, number> | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const e = Object.entries(v as Record<string, unknown>).filter(([, x]) => typeof x === 'number' && Number.isFinite(x)) as [string, number][]
+  return e.length ? Object.fromEntries(e) : null
+}
+export function parseItem(it: Partial<Item> & { name: string }): Item {
+  return {
+    name: it.name.trim(),
+    qty: Math.max(0, Math.round(num(it.qty, 1))),
+    ...(typeof it.note === 'string' && it.note ? { note: it.note } : {}),
+    ...(it.equipped === true ? { equipped: true } : {}),
+    ...(typeof it.hit === 'number' ? { hit: it.hit } : {}),
+    ...(typeof it.dmg === 'string' && it.dmg.trim() ? { dmg: it.dmg.trim() } : {}),
+  }
+}
 
 /** Reads a save file, tolerating missing or hand-edited fields. */
 export function parseGame(text: string): GameState {
@@ -184,6 +237,9 @@ export function parseGame(text: string): GameState {
             ac: num(c.ac, 12),
             cond: str(c.cond),
             ...(typeof c.note === 'string' && c.note ? { note: c.note } : {}),
+            ...(typeof c.stat === 'string' && c.stat ? { stat: c.stat } : {}),
+            ...(typeof c.bond === 'number' ? { bond: Math.max(-3, Math.min(3, Math.round(c.bond))) } : {}),
+            ...(typeof c.bondNote === 'string' && c.bondNote ? { bondNote: c.bondNote } : {}),
           }))
       : [],
     hero: {
@@ -201,6 +257,14 @@ export function parseGame(text: string): GameState {
       ...(typeof h.initBonus === 'number' ? { initBonus: h.initBonus } : {}),
       ...(typeof h.ddbId === 'number' ? { ddbId: h.ddbId } : {}),
       ...(typeof h.xp === 'number' ? { xp: h.xp } : {}),
+      ...(numRecord(h.scores) ? { scores: numRecord(h.scores)! } : {}),
+      ...(typeof h.prof === 'number' ? { prof: h.prof } : {}),
+      ...(numRecord(h.saves) ? { saves: numRecord(h.saves)! } : {}),
+      ...(numRecord(h.skills) ? { skills: numRecord(h.skills)! } : {}),
+      ...(Array.isArray(h.weaponProfs) ? { weaponProfs: h.weaponProfs.map(String) } : {}),
+      ...(typeof h.duel === 'number' && h.duel ? { duel: h.duel } : {}),
+      inventory: Array.isArray(h.inventory) ? h.inventory.filter((it) => it && typeof it.name === 'string').map(parseItem) : [],
+      money: Object.fromEntries(COINS.map((k) => [k, Math.max(0, Math.round(num((h.money as Partial<Money> | undefined)?.[k], 0)))])) as unknown as Money,
     },
     battle: {
       map: typeof b.map === 'string' ? b.map : null,
@@ -223,6 +287,7 @@ export function parseGame(text: string): GameState {
             color: typeof t?.color === 'string' ? t.color : undefined,
             ...(typeof t?.initBonus === 'number' ? { initBonus: t.initBonus } : {}),
             ...(typeof t?.init === 'number' ? { init: t.init } : {}),
+            ...(typeof t?.stat === 'string' && t.stat ? { stat: t.stat } : {}),
           }))
         : [],
       areas: Array.isArray(b.areas)
@@ -336,10 +401,14 @@ export function endTurn(g: GameState, id: string) {
   if (t) t.moved = 0
 }
 
+/** Features that recover one use on a Short Rest even though they reset fully on a Long Rest (2024 rules). */
+const ONE_ON_SHORT = /second wind|втори дъх/i
+
 export function rest(g: GameState, kind: 'short' | 'long') {
   for (const r of g.hero.resources) {
     if (r.reset === 'none') continue
     if (kind === 'long' || r.reset === 'short') r.cur = r.max
+    else if (ONE_ON_SHORT.test(r.name)) r.cur = Math.min(r.max, r.cur + 1)
   }
   if (kind === 'long') {
     g.hero.hp = g.hero.maxHp
@@ -497,3 +566,46 @@ export function setCompanionHp(g: GameState, id: string, hp: number) {
   if (t) t.hp = m.hp
   if (m.hp !== before) addLog(g, `${m.name}: ${m.hp - before > 0 ? '+' : ''}${m.hp - before} HP → ${m.hp}/${m.maxHp}`)
 }
+
+/** Puts a token next to the hero for every companion that has none (after a map change, say). */
+export function ensurePartyTokens(g: GameState): number {
+  const hero = g.battle.tokens.find((t) => t.kind === 'pc')
+  if (!hero) return 0
+  let n = 0
+  for (const m of g.party) {
+    if (g.battle.tokens.some((t) => t.id === m.id)) continue
+    const taken = (x: number, y: number) => g.battle.tokens.some((t) => t.x === x && t.y === y)
+    const spots: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1], [2, 0], [-2, 0]]
+    const [dx, dy] = spots.find(([a, b]) => !taken(hero.x + a, hero.y + b)) ?? [1, 0]
+    g.battle.tokens.push({ id: m.id, name: m.name, kind: 'ally', x: Math.max(0, hero.x + dx), y: Math.max(0, hero.y + dy), size: 1, hp: m.hp, maxHp: m.maxHp, speed: 30, moved: 0, cond: m.cond, color: '#4fb07c', ...(m.stat ? { stat: m.stat } : {}) })
+    n++
+  }
+  return n
+}
+
+/** Adds (or removes, with a negative qty) items by name; quantities stack. */
+export function changeItems(g: GameState, name: string, qty: number, note?: string): Item | null {
+  const inv = g.hero.inventory
+  const key = name.trim().toLowerCase()
+  const cur = inv.find((i) => i.name.toLowerCase() === key)
+  if (cur) {
+    cur.qty = Math.max(0, cur.qty + qty)
+    if (note && !cur.note) cur.note = note
+    if (cur.qty === 0) g.hero.inventory = inv.filter((i) => i !== cur)
+    return cur
+  }
+  if (qty <= 0) return null
+  const it: Item = { name: name.trim(), qty, ...(note ? { note } : {}) }
+  inv.push(it)
+  return it
+}
+
+/** Adds coin deltas; never lets a coin go below zero. */
+export function changeMoney(g: GameState, delta: Partial<Record<keyof Money, number>>) {
+  for (const k of COINS) {
+    const v = delta[k]
+    if (typeof v === 'number' && Number.isFinite(v)) g.hero.money[k] = Math.max(0, Math.round(g.hero.money[k] + v))
+  }
+}
+
+export const moneyText = (m: Money | undefined) => COINS.filter((k) => m?.[k]).map((k) => `${m![k]} ${k.toUpperCase()}`).join(', ') || '0 GP'

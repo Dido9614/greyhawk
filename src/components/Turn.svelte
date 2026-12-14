@@ -11,6 +11,8 @@
   import HeroPanel from './table/HeroPanel.svelte'
   import InitiativePanel from './table/InitiativePanel.svelte'
   import PartyPanel from './table/PartyPanel.svelte'
+  import SheetPanel from './table/SheetPanel.svelte'
+  import { findMap, linkNotes, mapChoices, mapName, srdRefs } from '../lib/game/srd'
   import TokenList from './table/TokenList.svelte'
   import { modeLabel, roll, type Mode, type RollResult } from '../lib/game/dice'
   import { initiativeOrder } from '../lib/game/state'
@@ -73,9 +75,25 @@
   let q = $state('')
   const hits = $derived(q.trim().length > 1 ? vault.find(q, 6).filter((h) => !listed.includes(h.id)) : [])
 
+  const refs = $derived(store ? srdRefs(store.game, vault) : [])
+  const maps = $derived(store ? mapChoices(store.game, vault).map(mapName) : [])
   const promptInput = $derived(
-    store ? { game: store.game, solo, notes: chosen.map((p) => vault.notes.get(p)!), journalTail: journalTail(journal), action, includeSecrets, lastReply: lastReplyContext(turns) } : null,
+    store ? { game: store.game, solo, notes: chosen.map((p) => vault.notes.get(p)!), journalTail: journalTail(journal), action, includeSecrets, lastReply: lastReplyContext(turns), refs, maps } : null,
   )
+  // Items, statblocks: link them to the vault's notes whenever something without a link appears.
+  const linkSig = $derived(
+    store
+      ? JSON.stringify([store.game.hero.inventory.map((i) => [i.name, i.note]), store.game.battle.tokens.map((t) => [t.name, t.stat]), store.game.party.map((m) => [m.name, m.stat])])
+      : '',
+  )
+  $effect(() => {
+    if (!linkSig || !store) return
+    untrack(() => {
+      linkNotes(store!.game, vault)
+      const after = JSON.stringify([store!.game.hero.inventory.map((i) => [i.name, i.note]), store!.game.battle.tokens.map((t) => [t.name, t.stat]), store!.game.party.map((m) => [m.name, m.stat])])
+      if (after !== linkSig) store!.changed()
+    })
+  })
   const prompt = $derived(promptInput ? buildPrompt(promptInput) : '')
 
   // ---------- Direct line to Claude (API key in this browser) ----------
@@ -199,7 +217,16 @@
       const loc = c?.location?.trim()
       const sceneTitle = loc && loc !== store.game.location ? loc : undefined
       if (c) {
+        if (typeof c.map === 'string' && c.map) {
+          const path = findMap(vault, c.map)
+          if (path) c.map = path
+          else {
+            summary.push(`Няма карта „${c.map}“ в трезора`)
+            delete c.map
+          }
+        }
         applyChanges(store.game, c)
+        summary.push(...linkNotes(store.game, vault))
         store.changed()
         await store.flush()
       }
@@ -263,6 +290,11 @@
     untrack(() => loadSolo())
   })
   const sessionEntries = $derived(entriesSinceMark(journal))
+  const sessionTurns = $derived((sessionEntries.match(/^### /gm) ?? []).length)
+  const memoryWords = $derived.by(() => {
+    const m = /^## Памет[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(soloText)
+    return m ? m[1].trim().split(/\s+/).filter(Boolean).length : 0
+  })
   const sessionPrompt = $derived(store && soloText ? buildSessionPrompt(soloText, journal, store.game) : '')
   let sessionReply = $state('')
   let sessionMsg = $state('')
@@ -334,6 +366,16 @@
       err = (e as Error).message
     }
   }
+  /** A roll from the character sheet (skill, save, attack, damage). */
+  function rollSheet(label: string, formula: string, mode: Mode) {
+    try {
+      const r = roll(formula, mode)
+      lastRoll = { label: label + (mode ? ' ' + modeLabel(mode) : ''), r }
+      addToAction(`${label}${mode ? ' ' + modeLabel(mode) : ''}: ${r.text}`)
+    } catch (e) {
+      err = (e as Error).message
+    }
+  }
   function rollTray(formula = trayFormula, mode = trayMode) {
     trayErr = ''
     try {
@@ -346,7 +388,7 @@
   }
 
   // ---------- Right column ----------
-  type Tab = 'journal' | 'party' | 'combat' | 'more'
+  type Tab = 'journal' | 'party' | 'sheet' | 'combat' | 'more'
   let tab = $state<Tab>('journal')
   let mapRef: BattleMap | undefined = $state()
   let selected = $state<string | null>(null)
@@ -531,7 +573,7 @@
       </div>
 
       <div class="tabs" role="tablist">
-        {#each [['journal', 'Дневник'], ['party', 'Група'], ['combat', 'Бой'], ['more', 'Още']] as [k, label] (k)}
+        {#each [['journal', 'Дневник'], ['party', 'Група'], ['sheet', 'Лист'], ['combat', 'Бой'], ['more', 'Още']] as [k, label] (k)}
           <button role="tab" aria-selected={tab === k} class:on={tab === k} onclick={() => (tab = k as Tab)}>{label}</button>
         {/each}
       </div>
@@ -560,6 +602,8 @@
         {:else if tab === 'party'}
           <HeroPanel {store} onimport={() => (importing = true)} />
           <PartyPanel {store} oncenter={centerOn} />
+        {:else if tab === 'sheet'}
+          <SheetPanel {store} onroll={rollSheet} onuse={(t) => addToAction(t)} />
         {:else if tab === 'combat'}
           <InitiativePanel {store} oncenter={centerOn} />
           <TokenList {store} bind:selected oncenter={(t) => centerOn(t.id)} spawnCell={() => mapRef?.visibleCenterCell() ?? [0, 0]} />
@@ -591,6 +635,8 @@
               <p class="muted small">Няма соло дневник.</p>
             {:else}
               <p class="small">{sessionEntries ? `Ходове от тази сесия: ${(sessionEntries.match(/^### /gm) ?? []).length}.` : 'Още няма ходове в тази сесия.'}</p>
+              <p class="muted small">{memoryWords ? `Паметта на ДМ-а: ${memoryWords} думи. Тя отива при ДМ-а с всеки ход и се обновява при обобщение.` : 'Паметта на ДМ-а още е празна. Първото обобщение на сесия я създава в соло дневника.'}</p>
+              {#if sessionTurns >= 15}<p class="warn small">Много ходове без обобщение. Обобщи сесията, за да опресниш паметта и да поевтинее ходът.</p>{/if}
               {#if direct}
                 <button class="btn" onclick={summarizeDirect} disabled={!sessionEntries || summarizing}>{summarizing ? 'Claude обобщава…' : 'Обобщи сесията'}</button>
               {:else}
@@ -733,4 +779,5 @@
     .mobile-only { display: inline-grid; }
     .panel { overflow: visible; }
   }
+  .warn { color: #e0b040; }
 </style>

@@ -1,4 +1,4 @@
-import { feet, initiativeOrder, mapFeet, type GameState, type Token } from '../game/state'
+import { feet, initiativeOrder, mapFeet, moneyText, type GameState, type Token } from '../game/state'
 import type { ParsedNote } from '../vault/parse'
 import type { Vault } from '../vault/vault'
 
@@ -93,6 +93,7 @@ function tokenLine(t: Token, hero: Token | undefined, ft: number): string {
   if (t.moved) parts.push(`изминал ${t.moved}/${t.speed} ф. този ход`)
   if (t.cond) parts.push(t.cond)
   if (t.hidden) parts.push('скрит от героя')
+  if (t.stat) parts.push('статблок ' + t.stat.split('/').pop()!.replace(/\.md$/, ''))
   return '- ' + parts.join(' · ')
 }
 
@@ -115,7 +116,10 @@ export function tableSummary(game: GameState): string {
 export function partySummary(game: GameState): string {
   if (!game.party.length) return ''
   return game.party
-    .map((m) => `- ${m.name} (${m.id})${m.role ? ', ' + m.role : ''}: ${m.hp}/${m.maxHp} HP, AC ${m.ac}${m.cond ? ', ' + m.cond : ''}`)
+    .map((m) => {
+      const bond = `отношение към героя ${(m.bond ?? 0) > 0 ? '+' : ''}${m.bond ?? 0}${m.bondNote ? ` (${m.bondNote})` : ''}`
+      return `- ${m.name} (${m.id})${m.role ? ', ' + m.role : ''}: ${m.hp}/${m.maxHp} HP, AC ${m.ac}${m.cond ? ', ' + m.cond : ''} · ${bond}`
+    })
     .join('\n')
 }
 
@@ -128,6 +132,8 @@ export function heroSummary(game: GameState): string {
     res && `Ресурси: ${res}`,
     h.conditions.length ? `Състояния: ${h.conditions.join(', ')}` : '',
     typeof h.xp === 'number' ? `XP: ${h.xp}` : '',
+    `Пари: ${moneyText(h.money)}`,
+    h.inventory?.length ? 'Снаряжение: ' + h.inventory.map((i) => `${i.name}${i.qty !== 1 ? ' ×' + i.qty : ''}${i.equipped ? ' (в ръка/облечено)' : ''}`).join(', ') : '',
     game.location ? `Място: ${game.location}` : '',
     game.objective ? `Цел: ${game.objective}` : '',
     quests,
@@ -148,8 +154,12 @@ export const SCHEMA = `{
   "tokens": { "<id>": { "x": 5, "y": 4, "hp": 3, "cond": "повален", "hidden": false } },
   "join": [ { "id": "valmark", "name": "Капитан Валмарк", "role": "човек, войн", "hp": 20, "ac": 16 } ],
   "leave": ["<id на спътник>"],
-  "party": { "<id на спътник>": { "hp": 12, "cond": "ранен" } },
-  "add": [ { "id": "kultist-2", "name": "Култист", "kind": "foe", "x": 3, "y": 2, "hp": 9, "maxHp": 9, "speed": 30 } ],
+  "party": { "<id на спътник>": { "hp": 12, "cond": "ранен", "bond": 1, "bondNote": "оцени, че я спаси" } },
+  "add": [ { "id": "bandit-2", "name": "Разбойник", "kind": "foe", "stat": "Bandit", "x": 3, "y": 2 } ],
+  "gain": [ { "name": "Potion of Healing", "qty": 1 } ],
+  "lose": [ { "name": "Rope", "qty": 1 } ],
+  "money": { "gp": -5, "sp": 12 },
+  "map": "<име на карта от списъка „Карти“>",
   "remove": ["<id>"],
   "round": 6,
   "init": { "<id>": 14 },
@@ -167,6 +177,10 @@ export interface PromptInput {
   includeSecrets: boolean
   /** The previous turn (player + DM), so the thread and option numbers carry over. */
   lastReply?: string
+  /** Rules text from the vault: statblocks on the table, gear of the hero. */
+  refs?: { title: string; text: string }[]
+  /** Battle maps the DM may switch to (file names). */
+  maps?: string[]
 }
 
 /** The prompt split for the API: fixed instructions (system) and this turn's material (user). */
@@ -177,6 +191,7 @@ export function buildPromptParts(i: PromptInput): { system: string; user: string
   const npcs = cleanText(findSection(secs, 'NPC'))
   const secrets = cleanText(findSection(secs, 'Тайни'))
   const evil = cleanText(findSection(secs, 'Ходове на злото'))
+  const memory = cleanText(findSection(secs, 'Памет'))
   const scene = sceneOf(i.game, i.solo)
 
   const system: string[] = []
@@ -185,9 +200,12 @@ export function buildPromptParts(i: PromptInput): { system: string; user: string
     `Ти си ДМ на соло игра по D&D 2024 в света на Грейхоук (576 CY). Отговаряй на български.`,
     `Стил: кратко и живо описание (до ~200 думи), реакциите на NPC-тата, после 3–5 опции, всяка на отделен ред като „1. …“, „2. …“ (играчът може да отговори само с номер). Когато трябва хвърляне от играча, сложи го в "roll" (formula като d20+5 или 2d6+3; mode adv/dis при предимство/неизгода; трудността не я казвай) и спри разказа там, докато играчът хвърли. За NPC-тата хвърляш ти и показваш резултата. "quests" е целият списък (със старите), "xp" е спечеленото в този ход. Не издавай тайните направо; разкривай ги чрез улики. Промените по спътниците пиши в "party", новите в "join", напусналите в "leave".`,
     `Спътниците от групата ги водиш изцяло ти, като всички NPC-та. Те говорят, имат свое мнение и цели, и сами решават какво да правят. Играчът управлява само своя герой. Той може да ги помоли или да им даде съвет, но те го следват само ако това им пасва. Опциите ти са само за героя на играча, никога за спътниците. В боя на хода на спътник ти избираш действието му според характера му, хвърляш атаките и щетите му, местиш жетона му ("tokens") и пишеш щетите по враговете. Ако в боя след хода на играча следват спътници или врагове, изиграй всичките им ходове в същия отговор по реда на инициативата, докато отново дойде ред на героя на играча. Сложи "turn" на него и вдигни "round", когато започва нов рунд. Спътник на 0 HP пада в безсъзнание. Тогава ти хвърляш спасителните му хвърляния срещу смърт и ги пишеш в "cond".`,
+    `Правилата са D&D 2024 по SRD от трезора. Статблоковете на чудовищата на масата и правилата за снаряжението на героя (оръжия, майсторства, предмети) са в разделите „Статблок“ и „Снаряжение“ на хода: ползвай точно тях. За всеки нов враг или NPC за бой давай "stat" с точното английско име на статблока от Monster Manual 2024 (Bandit, Guard, Cultist, Goblin Warrior…); HP и инициативата сайтът взима от него, затова "hp" давай само ако се различава. Предметите в "gain" и "lose" пиши с английското SRD име (Potion of Healing, Rope, Shortsword), освен ако предметът е уникален за историята. Парите са промяна: "money": {"gp": -5}. Смени картата с "map" само с име от списъка „Карти“.`,
+    `Отношенията на спътниците към героя са от −3 (враждебен) до +3 (предан). Сменяй ги в "party" ("bond" и кратка причина "bondNote") само след решения, които имат значение за този спътник, и с най-много 1 на ход. При −2 и по-малко спътникът спори, не помага охотно и може да си тръгне ("leave"). При +2 и повече рискува за героя и споделя лични тайни.`,
     `Накрая добави блок \`\`\`игра с JSON само с това, което се промени (пропусни ненужните полета). Позициите са в квадрати (x — колона, y — ред). Схема:\n\`\`\`\n${SCHEMA}\n\`\`\``,
   )
   if (rules) system.push(`## Правила на масата\n${rules}`)
+  if (memory) out.push(`## Памет на ДМ-а (досега в кампанията)\n${memory}`)
   out.push(`## Героят\n${heroSummary(i.game)}${heroSheet ? '\n' + heroSheet : ''}`)
   const party = partySummary(i.game)
   if (party) out.push(`## Групата (спътници)\n${party}`)
@@ -196,6 +214,8 @@ export function buildPromptParts(i: PromptInput): { system: string; user: string
   if (i.journalTail.trim()) out.push(`## Хроника (последно)\n${i.journalTail.trim()}`)
   if (npcs) out.push(`## NPC-та\n${npcs}`)
   if (i.includeSecrets && (secrets || evil)) out.push(`## Само за ДМ\n${[secrets, evil && 'Ходове на злото:\n' + evil].filter(Boolean).join('\n')}`)
+  for (const r of i.refs ?? []) out.push(`## ${r.title}\n${r.text}`)
+  if (i.maps?.length) out.push(`## Карти\n${i.maps.join(' · ')}`)
   for (const n of i.notes) out.push(`## Бележка: ${n.title}\n${excerpt(n)}`)
   const last = i.game.log.slice(-6).map((e) => '- ' + e.text).join('\n')
   if (last) out.push(`## Последно на масата\n${last}`)

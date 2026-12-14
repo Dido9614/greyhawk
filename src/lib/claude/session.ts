@@ -29,7 +29,8 @@ export function rawSections(body: string): { head: string; text: string }[] {
 }
 
 /** Sections Claude rewrites (replaced whole) and the one it adds to. */
-export const REPLACED = ['Текущо състояние', 'NPC-та', 'Тайни и улики', 'Ходове на злото']
+export const REPLACED = ['Памет на ДМ-а', 'Текущо състояние', 'NPC-та', 'Тайни и улики', 'Ходове на злото']
+const MEMORY_HINT = 'Паметта на ДМ-а е това, което ДМ-ът помни с всеки ход, затова пиши я сбито (до ~300 думи), като точки: накратко кампанията досега, отворените нишки и следи, обещания, дългове и врагове, какво знае героят, отношенията със спътниците и важните NPC-та. Махай вече приключеното, ако не е важно занапред.'
 export const APPENDED = 'Какво се случи'
 
 export function sessionNumber(solo: string): number {
@@ -46,6 +47,7 @@ export function buildSessionPrompt(solo: string, journal: string, game: GameStat
     `Върни само един блок \`\`\`соло с JSON обект. Ключовете са имената на разделите:`,
     `- "${APPENDED}": нов подраздел, който започва с "### Сесия ${n} · <кратко заглавие>", после 4–8 номерирани точки. Той се ДОБАВЯ в края на раздела.`,
     ...REPLACED.map((r) => `- "${r}": целият нов текст на раздела (заменя стария). Пропусни ключа, ако разделът не се променя. В "Тайни и улики" отбележи разкритите с [x].`),
+    `- "Памет на ДМ-а" се пише винаги. ${MEMORY_HINT}`,
     `## Състоянието на масата сега\n${heroSummary(game)}`,
     ...REPLACED.map((r) => pick(r)).filter(Boolean).map((s) => `## ${s!.head} (сега)\n${s!.text}`),
     `## Хроника на сесия ${n}\n${entriesSinceMark(journal) || '(празна)'}`,
