@@ -1,4 +1,4 @@
-import { addLog, newTokenId, type GameState, type Quest, type RollRequest, type Token, type TokenKind } from '../game/state'
+import { addCompanion, addLog, newTokenId, removeCompanion, setCompanionHp, type Companion, type GameState, type Quest, type RollRequest, type Token, type TokenKind } from '../game/state'
 
 export interface Changes {
   scene?: string
@@ -7,6 +7,9 @@ export interface Changes {
   quests?: Quest[]
   xp?: number
   roll?: RollRequest | null
+  join?: (Partial<Companion> & { name: string })[]
+  leave?: string[]
+  party?: Record<string, Partial<Pick<Companion, 'hp' | 'cond' | 'role' | 'ac' | 'maxHp'>>>
   hero?: { hp?: number; tempHp?: number; conditions?: string[]; resources?: Record<string, number> }
   tokens?: Record<string, Partial<Pick<Token, 'x' | 'y' | 'hp' | 'maxHp' | 'cond' | 'hidden' | 'name' | 'speed'>>>
   add?: Partial<Token>[]
@@ -98,6 +101,22 @@ export function describe(game: GameState, c: Changes): string[] {
     if (typeof t.hidden === 'boolean') bits.push(t.hidden ? 'скрит' : 'видим')
     if (bits.length) out.push(`${cur.name}: ${bits.join(', ')}`)
   }
+  for (const j of c.join ?? []) if (j?.name) out.push(`${j.name} се присъединява към групата`)
+  for (const id of c.leave ?? []) {
+    const m = game.party.find((x) => x.id === id)
+    out.push(m ? `${m.name} напуска групата` : `Няма спътник „${id}“`)
+  }
+  for (const [id, p] of Object.entries(c.party ?? {})) {
+    const m = game.party.find((x) => x.id === id)
+    if (!m) {
+      out.push(`Няма спътник „${id}“ (ще бъде пропуснат)`)
+      continue
+    }
+    const bits: string[] = []
+    if (isNum(p.hp) && p.hp !== m.hp) bits.push(`HP ${m.hp} → ${p.hp}`)
+    if (typeof p.cond === 'string' && p.cond !== m.cond) bits.push(`състояния: ${p.cond || 'няма'}`)
+    if (bits.length) out.push(`${m.name}: ${bits.join(', ')}`)
+  }
   for (const a of c.add ?? []) out.push(`Нов жетон: ${a.name ?? '?'} в (${a.x ?? 0},${a.y ?? 0})`)
   for (const id of c.remove ?? []) {
     const cur = game.battle.tokens.find((k) => k.id === id)
@@ -105,11 +124,11 @@ export function describe(game: GameState, c: Changes): string[] {
   }
   if (isNum(c.round) && c.round !== game.battle.round) out.push(`Рунд ${game.battle.round} → ${c.round}`)
   for (const [id, v] of Object.entries(c.init ?? {})) {
-    const cur = game.battle.tokens.find((k) => k.id === id) ?? (c.add ?? []).find((a) => a.id === id)
+    const cur = game.battle.tokens.find((k) => k.id === id) ?? (c.add ?? []).find((a) => a.id === id) ?? (c.join ?? []).find((a) => a?.id === id)
     out.push(cur ? `Инициатива на ${cur.name}: ${v}` : `Няма жетон „${id}“ за инициатива`)
   }
   if (typeof c.turn === 'string' && c.turn !== game.battle.turn) {
-    const cur = game.battle.tokens.find((k) => k.id === c.turn) ?? (c.add ?? []).find((a) => a.id === c.turn)
+    const cur = game.battle.tokens.find((k) => k.id === c.turn) ?? (c.add ?? []).find((a) => a.id === c.turn) ?? (c.join ?? []).find((a) => a?.id === c.turn)
     out.push(cur ? `На ход: ${cur.name}` : `Няма жетон „${c.turn}“ за ход`)
   }
   if (typeof c.journal === 'string' && c.journal.trim()) out.push('Запис в хрониката')
@@ -156,6 +175,27 @@ export function applyChanges(game: GameState, c: Changes) {
     if (typeof t.name === 'string' && t.name.trim()) cur.name = t.name.trim()
     if (typeof t.hidden === 'boolean') cur.hidden = t.hidden || undefined
     if (cur.kind === 'pc' && cur.name === h.name && isNum(t.hp)) h.hp = cur.hp
+    const comp = game.party.find((m) => m.id === id)
+    if (comp && isNum(t.hp)) comp.hp = cur.hp
+  }
+  for (const j of c.join ?? []) {
+    if (!j?.name || game.party.some((m) => m.name === j.name.trim())) continue
+    const hp = isNum(j.hp) ? j.hp : isNum(j.maxHp) ? j.maxHp : 10
+    addCompanion(game, { id: typeof j.id === 'string' ? j.id : undefined, name: j.name, role: typeof j.role === 'string' ? j.role : '', hp, maxHp: isNum(j.maxHp) ? j.maxHp : hp, ac: isNum(j.ac) ? j.ac : 12, note: typeof j.note === 'string' ? j.note : undefined })
+  }
+  for (const id of c.leave ?? []) removeCompanion(game, id, true)
+  for (const [id, p] of Object.entries(c.party ?? {})) {
+    const m = game.party.find((x) => x.id === id)
+    if (!m) continue
+    if (isNum(p.maxHp)) m.maxHp = Math.max(1, Math.round(p.maxHp))
+    if (isNum(p.hp)) setCompanionHp(game, id, p.hp)
+    if (typeof p.cond === 'string') {
+      m.cond = p.cond
+      const t = game.battle.tokens.find((k) => k.id === id)
+      if (t) t.cond = p.cond
+    }
+    if (typeof p.role === 'string') m.role = p.role
+    if (isNum(p.ac)) m.ac = p.ac
   }
   for (const a of c.add ?? []) {
     const name = String(a.name ?? 'Нов').trim() || 'Нов'

@@ -85,6 +85,19 @@ export interface Fog {
   ops: FogOp[]
 }
 
+/** An NPC travelling with the hero. Has an ally token with the same id. */
+export interface Companion {
+  id: string
+  name: string
+  role: string // "човек, войн" or "капитан на стражата"
+  hp: number
+  maxHp: number
+  ac: number
+  cond: string
+  /** Vault note about this NPC, sent to the DM with every turn. */
+  note?: string
+}
+
 export interface Quest {
   text: string
   done: boolean
@@ -112,6 +125,7 @@ export interface GameState {
   objective: string
   quests: Quest[]
   roll: RollRequest | null
+  party: Companion[]
   hero: Hero
   battle: Battle
   calib: Record<string, Calibration>
@@ -129,6 +143,7 @@ export function emptyGame(): GameState {
     objective: '',
     quests: [],
     roll: null,
+    party: [],
     hero: { name: 'Герой', hp: 10, maxHp: 10, tempHp: 0, ac: 10, speed: 30, resources: [], conditions: [], notes: '' },
     battle: { map: null, round: 1, turn: null, tokens: [], areas: [] },
     calib: {},
@@ -157,6 +172,20 @@ export function parseGame(text: string): GameState {
     roll: raw.roll && typeof raw.roll === 'object' && typeof (raw.roll as RollRequest).formula === 'string'
       ? { label: str((raw.roll as RollRequest).label, 'Хвърляне'), formula: (raw.roll as RollRequest).formula, ...(['adv', 'dis'].includes((raw.roll as RollRequest).mode as string) ? { mode: (raw.roll as RollRequest).mode } : {}) }
       : null,
+    party: Array.isArray(raw.party)
+      ? raw.party
+          .filter((c) => c && typeof c.name === 'string')
+          .map((c, i) => ({
+            id: str(c.id, 'c' + i),
+            name: c.name,
+            role: str(c.role),
+            hp: num(c.hp, 10),
+            maxHp: num(c.maxHp, num(c.hp, 10)),
+            ac: num(c.ac, 12),
+            cond: str(c.cond),
+            ...(typeof c.note === 'string' && c.note ? { note: c.note } : {}),
+          }))
+      : [],
     hero: {
       name: str(h.name, base.hero.name),
       hp: num(h.hp, base.hero.hp),
@@ -266,6 +295,8 @@ export function setTokenHp(g: GameState, id: string, hp: number) {
   const d = hp - t.hp
   t.hp = Math.min(t.maxHp, Math.max(0, hp))
   addLog(g, `${t.name}: ${d > 0 ? '+' : ''}${d} HP → ${t.hp}/${t.maxHp}`)
+  const c = g.party.find((m) => m.id === id)
+  if (c) c.hp = t.hp
 }
 
 export function setHeroHp(g: GameState, hp: number) {
@@ -431,4 +462,38 @@ export function isRevealed(f: Fog, x: number, y: number): boolean {
   let shown = false
   for (const [m, rx, ry, w, h] of f.ops) if (x >= rx && x < rx + w && y >= ry && y < ry + h) shown = m === 'r'
   return shown
+}
+
+// ---------- Party ----------
+
+/** Adds a companion and puts an ally token next to the hero (or in the given cell). */
+export function addCompanion(g: GameState, c: Omit<Companion, 'id' | 'cond'> & { id?: string; cond?: string }, at?: [number, number]): Companion {
+  const id = c.id && !g.battle.tokens.some((t) => t.id === c.id) && !g.party.some((m) => m.id === c.id) ? c.id : newTokenId(g, c.name)
+  const m: Companion = { id, name: c.name.trim(), role: c.role?.trim() ?? '', hp: c.hp, maxHp: Math.max(1, c.maxHp), ac: c.ac, cond: c.cond ?? '', ...(c.note ? { note: c.note } : {}) }
+  g.party.push(m)
+  if (!g.battle.tokens.some((t) => t.id === id)) {
+    const hero = g.battle.tokens.find((t) => t.kind === 'pc')
+    const [x, y] = at ?? (hero ? [hero.x + 1, hero.y] : [0, 0])
+    g.battle.tokens.push({ id, name: m.name, kind: 'ally', x, y, size: 1, hp: m.hp, maxHp: m.maxHp, speed: 30, moved: 0, cond: m.cond, color: '#4fb07c' })
+  }
+  addLog(g, `${m.name} се присъединява към групата`)
+  return m
+}
+
+export function removeCompanion(g: GameState, id: string, keepToken = false) {
+  const m = g.party.find((c) => c.id === id)
+  if (!m) return
+  g.party = g.party.filter((c) => c.id !== id)
+  if (!keepToken) g.battle.tokens = g.battle.tokens.filter((t) => t.id !== id)
+  addLog(g, `${m.name} напуска групата`)
+}
+
+export function setCompanionHp(g: GameState, id: string, hp: number) {
+  const m = g.party.find((c) => c.id === id)
+  if (!m) return
+  const before = m.hp
+  m.hp = Math.min(m.maxHp, Math.max(0, Math.round(hp)))
+  const t = g.battle.tokens.find((k) => k.id === id)
+  if (t) t.hp = m.hp
+  if (m.hp !== before) addLog(g, `${m.name}: ${m.hp - before > 0 ? '+' : ''}${m.hp - before} HP → ${m.hp}/${m.maxHp}`)
 }

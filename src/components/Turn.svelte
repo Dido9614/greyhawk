@@ -10,6 +10,7 @@
   import DdbImport from './table/DdbImport.svelte'
   import HeroPanel from './table/HeroPanel.svelte'
   import InitiativePanel from './table/InitiativePanel.svelte'
+  import PartyPanel from './table/PartyPanel.svelte'
   import TokenList from './table/TokenList.svelte'
   import { modeLabel, roll, type Mode, type RollResult } from '../lib/game/dice'
   import { initiativeOrder } from '../lib/game/state'
@@ -66,7 +67,8 @@
     const t = setTimeout(() => (suggested = relevantNotes(vault, text, solo ? [solo.path] : [])), 300)
     return () => clearTimeout(t)
   })
-  const listed = $derived([...new Set([...suggested, ...manual])].filter((p) => vault.notes.has(p)))
+  const partyNotes = $derived((store?.game.party ?? []).map((m) => m.note).filter((p): p is string => !!p))
+  const listed = $derived([...new Set([...partyNotes, ...suggested, ...manual])].filter((p) => vault.notes.has(p)))
   const chosen = $derived(listed.filter((p) => !off.includes(p)))
   let q = $state('')
   const hits = $derived(q.trim().length > 1 ? vault.find(q, 6).filter((h) => !listed.includes(h.id)) : [])
@@ -140,7 +142,7 @@
       const blockError = extractChanges(text).error
       if (r.stopReason === 'max_tokens') err = 'Отговорът остана отрязан и след продължението. Може да липсват промени по масата; помоли ДМ-а за по-кратък отговор.'
       await addReply()
-      if (blockError) err = blockError + ' Можеш да оправиш HP и жетоните ръчно в разделите „Герой“ и „Бой“.'
+      if (blockError) err = blockError + ' Можеш да оправиш HP и жетоните ръчно в разделите „Група“ и „Бой“.'
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') err = 'Спряно.'
       else err = e instanceof ApiError ? e.message : 'Грешка: ' + ((e as Error)?.message ?? e)
@@ -149,6 +151,18 @@
       streaming = null
       abort = null
     }
+  }
+
+  /** In combat, the creature on turn when it is not the player's hero. */
+  const othersTurn = $derived.by(() => {
+    const b = store?.game.battle
+    if (!b?.turn || !order.length) return null
+    const t = b.tokens.find((k) => k.id === b.turn)
+    return t && t.kind !== 'pc' ? t : null
+  })
+  function playOthers() {
+    action = `(Без действие на ${h?.name ?? 'героя'}: изиграй ходовете на спътниците и враговете по инициативата, докато дойде ред на ${h?.name ?? 'героя'}.)`
+    sendToDm()
   }
 
   async function copyPrompt() {
@@ -332,7 +346,7 @@
   }
 
   // ---------- Right column ----------
-  type Tab = 'journal' | 'hero' | 'combat' | 'more'
+  type Tab = 'journal' | 'party' | 'combat' | 'more'
   let tab = $state<Tab>('journal')
   let mapRef: BattleMap | undefined = $state()
   let selected = $state<string | null>(null)
@@ -385,6 +399,19 @@
           <span class="where">{g.location || 'Соло игра'}</span>
           {#if h}<span class="hero">{h.name} · <b class:low={h.hp / h.maxHp <= 0.25}>{h.hp}/{h.maxHp} HP</b>{h.tempHp ? ` +${h.tempHp}` : ''} · AC {h.ac}{typeof h.xp === 'number' ? ` · ${h.xp} XP` : ''}</span>{/if}
         </div>
+        {#if g.party.length}
+          <div class="partybar" aria-label="Групата">
+            <span class="lbl">Група</span>
+            {#each g.party as m (m.id)}
+              {@const pct = Math.max(0, Math.min(1, m.hp / Math.max(1, m.maxHp)))}
+              <button class="pm" class:out={m.hp <= 0} onclick={() => { tab = 'party'; centerOn(m.id) }} title="{m.name}{m.role ? ', ' + m.role : ''}: {m.hp}/{m.maxHp} HP{m.cond ? ', ' + m.cond : ''}">
+                <span class="pav">{m.name.slice(0, 2)}</span>
+                <span class="pn">{m.name.split(' ')[0]}</span>
+                <span class="ph"><i style="width:{pct * 100}%;background:{pct > 0.5 ? '#4fb07c' : pct > 0.25 ? '#e0b040' : '#d94a3d'}"></i></span>
+              </button>
+            {/each}
+          </div>
+        {/if}
 
         {#if turns.length > shown}<button class="btn more" onclick={() => (shown += 30)}>Покажи по-ранни ходове ({turns.length - shown})</button>{/if}
 
@@ -434,6 +461,12 @@
         {#if streaming}
           <div class="row"><span class="small">Разказвачът пише…</span><button class="btn" onclick={() => abort?.abort()}>Спри</button></div>
         {:else if step === 'write'}
+          {#if othersTurn && direct}
+            <div class="others">
+              <span>На ход е <b>{othersTurn.name}</b>{othersTurn.kind === 'ally' ? ' (спътник)' : ''}.</span>
+              <button class="btn" onclick={playOthers} disabled={busy}>ДМ изиграва ходовете до {h?.name}</button>
+            </div>
+          {/if}
           <textarea id="act" rows="3" bind:value={action} placeholder="Какво прави {h?.name}? Например „Сплашвам Вериса да каже кой е Учителят“ или просто „2“." oninput={() => (err = '')} onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && (direct ? sendToDm() : copyPrompt())}></textarea>
           <div class="row">
             {#if direct}
@@ -498,7 +531,7 @@
       </div>
 
       <div class="tabs" role="tablist">
-        {#each [['journal', 'Дневник'], ['hero', 'Герой'], ['combat', 'Бой'], ['more', 'Още']] as [k, label] (k)}
+        {#each [['journal', 'Дневник'], ['party', 'Група'], ['combat', 'Бой'], ['more', 'Още']] as [k, label] (k)}
           <button role="tab" aria-selected={tab === k} class:on={tab === k} onclick={() => (tab = k as Tab)}>{label}</button>
         {/each}
       </div>
@@ -524,8 +557,9 @@
             {#if journal.trim()}<pre class="journal">{journalTail(journal, 3, 900).replace(/^### /gm, '— ').replace(/\*\*/g, '')}</pre>{:else}<p class="muted small">Празна.</p>{/if}
             <a class="small" href={noteHref(JOURNAL_PATH)}>Цялата хроника</a>
           </section>
-        {:else if tab === 'hero'}
+        {:else if tab === 'party'}
           <HeroPanel {store} onimport={() => (importing = true)} />
+          <PartyPanel {store} oncenter={centerOn} />
         {:else if tab === 'combat'}
           <InitiativePanel {store} oncenter={centerOn} />
           <TokenList {store} bind:selected oncenter={(t) => centerOn(t.id)} spawnCell={() => mapRef?.visibleCenterCell() ?? [0, 0]} />
@@ -597,6 +631,15 @@
   .hero b { color: #8fd6a8; }
   .hero b.low { color: #f0806a; }
   .more { align-self: center; width: auto; }
+  .others { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; padding: 6px 10px; border: 1px solid #2f5a42; border-radius: 8px; background: #16241c; font-size: 14px; }
+  .partybar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: -6px; }
+  .partybar .lbl { font: 700 11px var(--sans); color: var(--ink-3); letter-spacing: .08em; text-transform: uppercase; margin-right: 2px; }
+  .pm { display: grid; grid-template-columns: auto auto; grid-template-rows: auto auto; column-gap: 6px; align-items: center; background: var(--bg-2); border: 1px solid #2f5a42; border-radius: 999px; padding: 3px 10px 3px 3px; }
+  .pm.out { opacity: .5; }
+  .pav { grid-row: 1 / 3; width: 26px; height: 26px; border-radius: 50%; background: #3c8a5f; color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+  .pn { font-size: 13px; font-weight: 600; }
+  .ph { width: 54px; height: 4px; background: #2b1d1d; border-radius: 2px; overflow: hidden; }
+  .ph i { display: block; height: 100%; }
   .banner { text-align: center; margin: 10px auto 2px; }
   .banner span { font: 700 12px var(--sans); color: var(--ink-3); letter-spacing: .14em; text-transform: uppercase; }
   .banner h2 { font: 700 clamp(24px, 3.2vw, 34px)/1.1 var(--sc); color: var(--gold); margin: 4px 0 6px; }
