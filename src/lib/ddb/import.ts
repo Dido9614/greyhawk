@@ -1,4 +1,4 @@
-import { addLog, COINS, type GameState, type Item, type Money, type Reset, type Resource } from '../game/state'
+import { addLog, COINS, type GameState, type Item, type Money, type Reset, type Resource, type Spell } from '../game/state'
 
 /** What we take from a D&D Beyond character (character-service v5 JSON). */
 export interface DdbHero {
@@ -22,6 +22,9 @@ export interface DdbHero {
   duel: number
   inventory: Item[]
   money: Money
+  spells: Spell[]
+  spellAttack: number
+  spellDc: number
 }
 
 /** The 18 skills: D&D Beyond slug → Bulgarian name and ability. */
@@ -177,6 +180,31 @@ export function parseDdb(input: string | Json): DdbHero {
     .map((i) => ({ name: String(i.definition.name), qty: Math.max(1, n(i.quantity, 1)), ...(i.equipped ? { equipped: true } : {}) }))
   const money = Object.fromEntries(COINS.map((k) => [k, n(d.currencies?.[k])])) as unknown as Money
 
+  // Spells: class lists, plus species/feat/item spells (those with their own uses can be cast for free).
+  const castId = (d.classes as Json[]).map((c) => n(c.subclassDefinition?.spellCastingAbilityId) || n(c.definition?.spellCastingAbilityId)).find((x) => x > 0)
+  const castMod = castId ? mod(scores[castId - 1]) : Math.max(mod(scores[3]), mod(scores[4]), mod(scores[5]))
+  const spells: Spell[] = []
+  const addSpell = (x: Json, source: string) => {
+    const def: Json = x?.definition ?? {}
+    const name = nameOf(x)
+    if (!name || spells.some((sp) => sp.name.toLowerCase() === name.toLowerCase())) return
+    const saveId = n(def.saveDcAbilityId)
+    spells.push({
+      name,
+      level: n(def.level ?? x.level),
+      ...(def.concentration ? { conc: true } : {}),
+      ...(def.ritual ? { ritual: true } : {}),
+      ...(n(def.attackType) > 0 ? { attack: true } : {}),
+      ...(saveId >= 1 && saveId <= 6 ? { save: STAT_BG[saveId - 1] } : {}),
+      ...(x.limitedUse && resources.some((r) => r.name === name) ? { free: name } : {}),
+      source,
+    })
+  }
+  for (const c of (d.classSpells ?? []) as Json[]) for (const sp of c.spells ?? []) addSpell(sp, 'клас')
+  const SRC: Record<string, string> = { race: 'вид', class: 'клас', feat: 'черта', item: 'предмет', background: 'произход' }
+  for (const [k, list] of Object.entries((d.spells ?? {}) as Record<string, Json[]>)) for (const sp of list ?? []) addSpell(sp, SRC[k] ?? k)
+  spells.sort((a, b) => a.level - b.level || a.name.localeCompare(b.name))
+
   const conditions = ((d.conditions ?? []) as Json[]).map((c) => (c.id === 4 ? `изтощение ${n(c.level, 1)}` : CONDITIONS[c.id])).filter(Boolean) as string[]
 
   return {
@@ -189,6 +217,7 @@ export function parseDdb(input: string | Json): DdbHero {
     resources,
     conditions,
     prof, saves, skills, weaponProfs, duel, inventory, money,
+    spells, spellAttack: prof + castMod, spellDc: 8 + prof + castMod,
   }
 }
 
@@ -213,6 +242,8 @@ export function diffHero(game: GameState, h: DdbHero): string[] {
   if (newItems.length) out.push('Снаряжение: ' + newItems.map((i) => i.name + (i.qty > 1 ? ' ×' + i.qty : '')).join(', '))
   if (COINS.some((k) => cur.money[k] !== h.money[k]) && COINS.every((k) => !cur.money[k])) out.push('Пари: ' + COINS.filter((k) => h.money[k]).map((k) => `${h.money[k]} ${k.toUpperCase()}`).join(', '))
   if (!cur.skills) out.push('Умения, спасителни хвърляния и атаки за хвърляне с един клик')
+  if (h.spells.length && (cur.spells?.length ?? 0) !== h.spells.length) out.push(`Заклинания: ${h.spells.length} (атака ${fmt(h.spellAttack)}, DC ${h.spellDc})`)
+  if (cur.level !== h.level) out.push(`Ниво: ${cur.level ?? '?'} → ${h.level}`)
   for (const r of h.resources) {
     const old = cur.resources.find((x) => sameResource(x.name, r.name))
     if (!old) out.push(`Нов ресурс: ${r.name} ${r.cur}/${r.max}`)
@@ -245,6 +276,13 @@ export function importHero(game: GameState, h: DdbHero) {
     else g.resources.push(r)
   }
   for (const c of h.conditions) if (!g.conditions.includes(c)) g.conditions.push(c)
+  g.level = h.level
+  // Spells: the sheet's list, keeping the vault links already found.
+  g.spells = h.spells.map((sp) => ({ ...sp, ...(g.spells?.find((o) => o.name === sp.name)?.note ? { note: g.spells!.find((o) => o.name === sp.name)!.note } : {}) }))
+  if (h.spells.length) {
+    g.spellAttack = h.spellAttack
+    g.spellDc = h.spellDc
+  }
   g.scores = { ...h.scores }
   g.prof = h.prof
   g.saves = h.saves

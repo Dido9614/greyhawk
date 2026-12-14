@@ -1,8 +1,31 @@
 <script lang="ts">
-  import { addLog, damageHero, rest, setHeroHp } from '../../lib/game/state'
+  import { addLog, conditionNames, damageHero, deathSave, levelProgress, rest, setHeroHp } from '../../lib/game/state'
   import type { GameStore } from '../../lib/game/store.svelte'
+  import { app } from '../../lib/app.svelte'
+  import { conditionText } from '../../lib/game/srd'
+  import { roll } from '../../lib/game/dice'
 
-  let { store, onimport }: { store: GameStore; onimport?: () => void } = $props()
+  let { store, onimport, onevent }: { store: GameStore; onimport?: () => void; onevent?: (text: string) => void } = $props()
+  const lp = $derived(levelProgress(store.game.hero))
+  const lpPct = $derived(lp.next ? Math.max(0, Math.min(1, ((store.game.hero.xp ?? 0) - lp.from) / Math.max(1, lp.next - lp.from))) : 1)
+  /** The SRD rule of a condition chip, shown when you point at it. */
+  function condTip(c: string): string {
+    const v = app.vault
+    if (!v) return 'Махни'
+    const t = conditionNames(c).map((en) => `${en}: ${conditionText(v, en)}`).join('\n\n')
+    return t ? t + '\n\n(натисни, за да го махнеш)' : 'Махни'
+  }
+  function rollDeath() {
+    const r = roll('d20')
+    const text = deathSave(store.game, r.total)
+    store.changed()
+    onevent?.(`Спасяване срещу смърт: d20 = ${r.total}. ${text.replace(/^[^:]+:\s*/, '')}`)
+  }
+  function endConc() {
+    addLog(store.game, `${store.game.hero.name}: край на концентрацията върху ${store.game.hero.concentration}`)
+    delete store.game.hero.concentration
+    store.changed()
+  }
   const h = $derived(store.game.hero)
 
   let amount = $state<number | null>(null)
@@ -79,6 +102,28 @@
   </div>
   {#if err}<p class="err" role="alert">{err}</p>{/if}
 
+  {#if h.hp === 0 && !h.conditions.includes('мъртъв')}
+    <div class="death" role="group" aria-label="Спасявания срещу смърт">
+      <b>На 0 HP</b>
+      <span>Успехи {#each [0, 1, 2] as k (k)}<i class="ok" class:on={(h.death?.s ?? 0) > k}></i>{/each}</span>
+      <span>Провали {#each [0, 1, 2] as k (k)}<i class="no" class:on={(h.death?.f ?? 0) > k}></i>{/each}</span>
+      {#if (h.death?.s ?? 0) < 3}<button class="btn red" onclick={rollDeath}>Хвърли спасяване</button>{:else}<span class="muted small">стабилизиран</span>{/if}
+    </div>
+  {/if}
+
+  {#if typeof h.xp === 'number' || h.level}
+    <div class="xp" title={lp.next ? `${h.xp ?? 0} от ${lp.next} XP до ниво ${lp.level + 1}` : 'Най-високото ниво'}>
+      <span>Ниво {lp.level}</span>
+      <div class="xbar"><i style="width:{lpPct * 100}%"></i></div>
+      <span class="muted">{h.xp ?? 0}{lp.next ? ` / ${lp.next}` : ''} XP</span>
+    </div>
+    {#if lp.ready}<p class="lvl">Имаш XP за ниво {lp.xpLevel}! Вдигни ниво в D&amp;D Beyond{onimport ? ', после го внеси отново' : ''}.</p>{/if}
+  {/if}
+
+  {#if h.concentration}
+    <div class="conc">Концентрация: <b>{h.concentration}</b> <button class="mini" onclick={endConc} aria-label="Край на концентрацията">✕</button></div>
+  {/if}
+
   {#if h.resources.length}
     <ul class="res">
       {#each h.resources as r, i (r.name)}
@@ -95,7 +140,7 @@
   {/if}
 
   <div class="conds">
-    {#each h.conditions as c (c)}<button class="chip" onclick={() => dropCond(c)} title="Махни">{c} ✕</button>{/each}
+    {#each h.conditions as c (c)}<button class="chip" onclick={() => dropCond(c)} title={condTip(c)}>{c} ✕</button>{/each}
     <form onsubmit={addCond}><input bind:value={cond} placeholder="+ състояние: отровен…" aria-label="Добави състояние" /></form>
   </div>
 
@@ -116,6 +161,16 @@
   .bar b { position: relative; display: grid; place-items: center; height: 100%; font-size: 15px; text-shadow: 0 1px 2px #000; }
   .dmg { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 6px; }
   .dmg input, .conds input { min-height: 38px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; font-size: 16px; width: 100%; }
+  .death { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 10px; border: 1px solid #7a3028; border-radius: 8px; background: #2a1414; font-size: 13px; }
+  .death i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 1px solid #666; margin-left: 3px; vertical-align: -2px; }
+  .death i.ok.on { background: #4fb07c; border-color: #4fb07c; }
+  .death i.no.on { background: #d94a3d; border-color: #d94a3d; }
+  .xp { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .xbar { flex: 1; height: 6px; background: #2c2a26; border-radius: 3px; overflow: hidden; }
+  .xbar i { display: block; height: 100%; background: var(--gold); }
+  .lvl { margin: 0; font-size: 13px; color: var(--gold); font-weight: 600; }
+  .conc { font-size: 13px; padding: 4px 8px; border: 1px solid #4a5aa0; border-radius: 8px; background: #181c30; display: flex; align-items: center; gap: 6px; }
+  .conc b { flex: 1; }
   .btn.red { background: #5a2420; border-color: #7a3028; }
   .btn.green { background: #1f4630; border-color: #2c6142; }
   .err { color: #f0a08a; margin: 0; font-size: 13px; }

@@ -13,6 +13,9 @@
   import PartyPanel from './table/PartyPanel.svelte'
   import SheetPanel from './table/SheetPanel.svelte'
   import { findMap, linkNotes, mapChoices, mapName, srdRefs } from '../lib/game/srd'
+  import { crOf, downtimeNote, encounterTables, gearOf, regionFor, seasonOfMonth, SEASONS, travelDay, type Season } from '../lib/game/travel'
+  import { buildRulesPrompt, RULES_MODEL } from '../lib/claude/rules'
+  import { addLog, changeItems, parseGame, serializeGame } from '../lib/game/state'
   import TokenList from './table/TokenList.svelte'
   import { modeLabel, roll, type Mode, type RollResult } from '../lib/game/dice'
   import { initiativeOrder } from '../lib/game/state'
@@ -330,6 +333,7 @@
     busy = true
     try {
       await loadSolo()
+      await backupNow(`Сесия ${sessionNumber(soloText)}`).catch(() => {})
       const fresh = applySession(soloText, sessionParsed.update)
       await vault.save(solo.path, fresh.text)
       const j = markSessionEnd(await read(JOURNAL_PATH), sessionNumber(soloText))
@@ -387,6 +391,156 @@
     } catch (e) {
       trayErr = (e as Error).message
     }
+  }
+
+  // ---------- "So far…" recap when the game opens (from the DM memory, no API call) ----------
+  let recapOpen = $state(true)
+  const recap = $derived.by(() => {
+    if (!store) return null
+    const g = store.game
+    const mem = /^## Памет[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(soloText)?.[1].trim() ?? ''
+    const memLines = mem.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 8)
+    const open = g.quests.filter((q) => !q.done).map((q) => q.text)
+    if (!memLines.length && !g.scene && !open.length) return null
+    return { mem: memLines, scene: sceneOf(g, solo), objective: g.objective, open, party: g.party.map((m) => m.name) }
+  })
+
+  // ---------- Rules questions (cheap model, not part of the story) ----------
+  let rulesQA = $state<{ q: string; a: string; src: string[]; busy: boolean }[]>([])
+  async function askRule() {
+    const q = action.trim()
+    if (!q) {
+      err = 'Напиши въпроса за правилото в полето, после натисни „Правило?“.'
+      return
+    }
+    if (!api.key) {
+      err = 'Въпросите за правила искат ключ за Claude (раздел „Още“ → „Настройки на ДМ“).'
+      return
+    }
+    const p = buildRulesPrompt(vault, q)
+    const item = { q, a: '', src: p.sources.map((n) => n.path), busy: true }
+    rulesQA = [...rulesQA, item]
+    action = ''
+    scrollDown()
+    try {
+      const r = await callClaude({ key: api.key, model: RULES_MODEL, system: p.system, user: p.user, maxTokens: 700 })
+      addSpent(cost(r.usage, RULES_MODEL))
+      monthly = spent()
+      rulesQA = rulesQA.map((x) => (x === item || (x.q === q && x.busy) ? { ...x, a: r.text.trim(), busy: false } : x))
+    } catch (e) {
+      rulesQA = rulesQA.map((x) => (x.q === q && x.busy ? { ...x, a: e instanceof ApiError ? e.message : 'Грешка: ' + ((e as Error)?.message ?? e), busy: false } : x))
+    }
+    scrollDown()
+  }
+
+  // ---------- Loot: defeated foes not searched yet ----------
+  const lootable = $derived(store ? store.game.battle.tokens.filter((t) => t.kind === 'foe' && t.hp <= 0 && !t.looted) : [])
+  const fightOver = $derived(store ? !store.game.battle.tokens.some((t) => t.kind === 'foe' && t.hp > 0 && !t.hidden) : false)
+  function loot() {
+    if (!store) return
+    const parts = lootable.map((t) => {
+      const cr = t.stat ? crOf(vault, t.stat) : null
+      const gear = t.stat ? gearOf(vault, t.stat) : null
+      return `${t.name}${t.stat ? ` (${mapName(t.stat)}${cr ? `, CR ${cr}` : ''}${gear ? `; носи: ${gear}` : ''})` : ''}`
+    })
+    for (const t of lootable) t.looted = true
+    store.changed()
+    const table = [...vault.notes.values()].find((n) => /^Таблици за магически предмети$/i.test(n.name))
+    if (table && !manual.includes(table.path)) manual = [...manual, table.path]
+    action = `(Претърсвам победените: ${parts.join('; ')}. Определи плячката по правилата от 2024: снаряжението от статблоковете, монети според CR, и рядко магически предмет по таблиците. Дай я с "gain" и "money".)`
+  }
+
+  // ---------- Travel ----------
+  const tables = $derived(encounterTables(vault))
+  let region = $state('')
+  let season = $state<Season>('лято')
+  let dest = $state('')
+  $effect(() => {
+    const g = store?.game
+    if (!g || !tables) return
+    untrack(() => {
+      if (!region) region = regionFor(tables!, g.location)?.name ?? ''
+      season = seasonOfMonth(`${g.scene} ${g.location}`) ?? season
+      dest = g.travel?.dest ?? ''
+    })
+  })
+  function startTravel() {
+    if (!store) return
+    store.game.travel = { on: true, day: 1, dest: dest.trim() }
+    addLog(store.game, `Тръгва на път${dest.trim() ? ' към ' + dest.trim() : ''}`)
+    store.changed()
+  }
+  function stopTravel() {
+    if (!store?.game.travel) return
+    store.game.travel.on = false
+    addLog(store.game, 'Пътуването свърши')
+    store.changed()
+  }
+  function newDay() {
+    if (!store || !tables) return
+    const g = store.game
+    const t = (g.travel ??= { on: true, day: 1, dest: dest.trim() })
+    t.on = true
+    const reg = tables.regions.find((r) => r.name === region)
+    const d = travelDay(tables, reg, season)
+    const food = g.hero.inventory.find((i) => /^rations?$|дажб/i.test(i.name))
+    const fed = food && food.qty > 0
+    if (food) changeItems(g, food.name, -1)
+    const lines = [
+      `(Пътуване${t.dest ? ' към ' + t.dest : ''}, ден ${t.day}${reg ? `, ${reg.name}` : ''}, ${season}.`,
+      d.weather ? `Време: ${d.weather}` : '',
+      fed ? `${g.hero.name} изяжда една дажба (остават ${food!.qty}).` : `Няма дажби: ${g.hero.name} гладува днес.`,
+      d.day.hit ? `Среща през деня (d20 = ${d.day.check}): ${d.day.text}` : `През деня без среща (d20 = ${d.day.check}).`,
+      d.night.hit ? `Среща през нощта (d20 = ${d.night.check}): ${d.night.text}` : `През нощта без среща (d20 = ${d.night.check}).`,
+      `Разкажи деня; ако има среща, постави враговете с "stat" и спри, когато трябва решение.)`,
+    ]
+    addLog(g, `Пътуване, ден ${t.day}`)
+    t.day += 1
+    store.changed()
+    action = lines.filter(Boolean).join(' ')
+  }
+
+  // ---------- Downtime ----------
+  const dnote = $derived(downtimeNote(vault))
+  let dtDays = $state(1)
+  let dtKind = $state('')
+  let dtWhat = $state('')
+  function doDowntime() {
+    if (!store) return
+    const d = store.game.downtime
+    if (dnote && !manual.includes(dnote.path)) manual = [...manual, dnote.path]
+    action = `(Престой: ${dtDays} ${dtDays === 1 ? 'ден' : 'дни'}. ${dtKind ? `Обучение: ${dtKind}${dtWhat.trim() ? ' – ' + dtWhat.trim() : ''}.` : dtWhat.trim() || 'Почивам и се оглеждам.'} Имам ${d?.mop ?? 0} MoP${d?.training ? `, текущо обучение „${d.training.name}“ ${d.training.done}/${d.training.total} дни` : ''}. Следвай „Система за Downtime“ и обнови "downtime" и парите.)`
+  }
+
+  // ---------- Backups of the save, one per session ----------
+  const BACKUP_DIR = '0. DM/Соло/Копия/'
+  let backups = $state<string[]>([])
+  async function loadBackups() {
+    const files = await vault.source.list().catch(() => [])
+    backups = files.map((f) => f.path).filter((p) => p.startsWith(BACKUP_DIR) && p.endsWith('.json')).sort().reverse()
+  }
+  $effect(() => {
+    untrack(() => loadBackups())
+  })
+  async function backupNow(label: string) {
+    if (!store) return
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '-')
+    await vault.source.writeText(`${BACKUP_DIR}игра – ${label} – ${stamp}.json`, serializeGame(store.game))
+    await loadBackups()
+  }
+  let restoreAsk = $state<string | null>(null)
+  async function restoreBackup(path: string) {
+    if (!store) return
+    if (restoreAsk !== path) {
+      restoreAsk = path
+      return
+    }
+    restoreAsk = null
+    await backupNow('преди връщане')
+    store.game = parseGame(await vault.source.readText(path))
+    store.changed()
+    await store.flush()
+    sessionMsg = 'Играта е върната към копието: ' + path.slice(BACKUP_DIR.length)
   }
 
   // ---------- Right column ----------
@@ -457,6 +611,17 @@
           </div>
         {/if}
 
+        {#if recap && recapOpen}
+          <div class="recap">
+            <div class="rh"><span class="who">Досега…</span><button class="link" onclick={() => (recapOpen = false)}>скрий</button></div>
+            {#if recap.mem.length}<ul>{#each recap.mem as l, i (i)}<li>{l.replace(/^[-*]\s*/, '')}</li>{/each}</ul>{/if}
+            {#if recap.scene}<p><b>Сега:</b> {recap.scene}</p>{/if}
+            {#if recap.objective}<p><b>Цел:</b> {recap.objective}</p>{/if}
+            {#if recap.open.length}<p><b>Отворени куестове:</b> {recap.open.join(' · ')}</p>{/if}
+            {#if recap.party.length}<p><b>С теб са:</b> {recap.party.join(', ')}</p>{/if}
+          </div>
+        {/if}
+
         {#if turns.length > shown}<button class="btn more" onclick={() => (shown += 30)}>Покажи по-ранни ходове ({turns.length - shown})</button>{/if}
 
         {#if !turns.length}
@@ -477,6 +642,15 @@
           <div class="you"><span class="who">{h?.name}</span>{streaming.player}</div>
           <div class="dm live"><span class="who">Разказвач</span><div class="prose">{#if streamShown.trim()}{@html html(streamShown)}{:else}<p class="muted">Разказвачът мисли…</p>{/if}</div></div>
         {/if}
+
+        {#each rulesQA as r, i (i)}
+          <div class="rule">
+            <div class="rh"><span class="who">Правило</span><button class="link" onclick={() => (rulesQA = rulesQA.filter((_, k) => k !== i))}>скрий</button></div>
+            <p class="rq">{r.q}</p>
+            {#if r.busy}<p class="muted">Търся в правилата…</p>{:else}<div class="prose">{@html html(r.a)}</div>{/if}
+            {#if r.src.length}<p class="small muted">От: {#each r.src as p, k (p)}{k ? ', ' : ''}<a href={noteHref(p)}>{vault.notes.get(p)?.title ?? p}</a>{/each}</p>{/if}
+          </div>
+        {/each}
 
         {#if !streaming && step === 'write' && g.roll}
           <div class="rollcard" class:done={lastRoll?.label === g.roll.label}>
@@ -511,10 +685,17 @@
               <button class="btn" onclick={playOthers} disabled={busy}>ДМ изиграва ходовете до {h?.name}</button>
             </div>
           {/if}
+          {#if lootable.length && fightOver}
+            <div class="others loot">
+              <span>Победени: <b>{lootable.map((t) => t.name).join(', ')}</b>.</span>
+              <button class="btn" onclick={loot}>Претърси за плячка</button>
+            </div>
+          {/if}
           <textarea id="act" rows="3" bind:value={action} placeholder="Какво прави {h?.name}? Например „Сплашвам Вериса да каже кой е Учителят“ или просто „2“." oninput={() => (err = '')} onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && (direct ? sendToDm() : copyPrompt())}></textarea>
           <div class="row">
             {#if direct}
               <button class="btn primary" onclick={sendToDm} disabled={busy}>Изпрати</button>
+              <button class="btn" onclick={askRule} title="Кратък отговор за правило от SRD и правилата на масата. Не движи историята.">Правило?</button>
             {:else}
               <button class="btn primary" onclick={copyPrompt}>Копирай за ДМ</button>
               <a class="btn" href="https://claude.ai/new" target="_blank" rel="noopener noreferrer">Claude ↗</a>
@@ -602,10 +783,10 @@
             <a class="small" href={noteHref(JOURNAL_PATH)}>Цялата хроника</a>
           </section>
         {:else if tab === 'party'}
-          <HeroPanel {store} onimport={() => (importing = true)} />
+          <HeroPanel {store} onimport={() => (importing = true)} onevent={addToAction} />
           <PartyPanel {store} oncenter={centerOn} />
         {:else if tab === 'sheet'}
-          <SheetPanel {store} onroll={rollSheet} onuse={(t) => addToAction(t)} />
+          <SheetPanel {store} onroll={rollSheet} onuse={(t) => addToAction(t)} onnote={(p) => { if (!manual.includes(p)) manual = [...manual, p] }} />
         {:else if tab === 'combat'}
           <InitiativePanel {store} oncenter={centerOn} />
           <TokenList {store} bind:selected oncenter={(t) => centerOn(t.id)} spawnCell={() => mapRef?.visibleCenterCell() ?? [0, 0]} />
@@ -630,6 +811,42 @@
             {#if hits.length}<ul class="hits">{#each hits as x (x.id)}<li><button onclick={() => { manual = [...manual, x.id]; q = '' }}>{x.title}</button></li>{/each}</ul>{/if}
             <label class="chk"><input type="checkbox" bind:checked={includeSecrets} /> Изпращай тайните на ДМ-а</label>
             <details><summary>Подканата ({prompt.length.toLocaleString('bg-BG')} знака)</summary><textarea class="mono" rows="10" readonly value={prompt}></textarea></details>
+          </section>
+          <section>
+            <h3>Път</h3>
+            {#if tables}
+              <div class="tv">
+                <label>Регион <select bind:value={region}><option value="">(без срещи)</option>{#each tables.regions as r (r.name)}<option value={r.name}>{r.name}</option>{/each}</select></label>
+                <label>Сезон <select bind:value={season}>{#each SEASONS as x (x)}<option value={x}>{x}</option>{/each}</select></label>
+              </div>
+              {#if g.travel?.on}
+                <p class="small">На път{g.travel.dest ? ' към ' + g.travel.dest : ''}, ден {g.travel.day}. Дажби: {h?.inventory.find((i) => /^rations?$|дажб/i.test(i.name))?.qty ?? 0}.</p>
+                <div class="row"><button class="btn primary" onclick={newDay}>Нов ден на пътя</button><button class="btn" onclick={stopTravel}>Пристигнах</button></div>
+              {:else}
+                <div class="row"><input bind:value={dest} placeholder="Накъде: Нулб…" aria-label="Цел на пътуването" /><button class="btn" onclick={startTravel}>Тръгни</button></div>
+              {/if}
+              <p class="muted small">„Нов ден“ тегли времето и по една проверка за среща денем и нощем (d20, 16+) от <a href={noteHref(tables.path)}>Регионални срещи</a>, изяжда една дажба и пише хода за ДМ-а.</p>
+            {:else}
+              <p class="muted small">Няма бележка „Регионални срещи“ в трезора.</p>
+            {/if}
+          </section>
+          <section>
+            <h3>Престой</h3>
+            {#if g.downtime}<p class="small">MoP: <b>{g.downtime.mop}</b> · свободни дни: {g.downtime.days}{#if g.downtime.training} · обучение „{g.downtime.training.name}“ {g.downtime.training.done}/{g.downtime.training.total}{/if}</p>{/if}
+            <div class="tv">
+              <label>Дни <input type="number" min="1" bind:value={dtDays} /></label>
+              <label>Обучение <select bind:value={dtKind}><option value="">(почивка, работа…)</option>{#each dnote?.kinds ?? [] as k (k)}<option value={k}>{k}</option>{/each}</select></label>
+            </div>
+            <div class="row"><input bind:value={dtWhat} placeholder="какво точно: дворфски език, Sentinel…" aria-label="Какво" /><button class="btn" onclick={doDowntime}>Подготви хода</button></div>
+            {#if dnote}<p class="muted small">По <a href={noteHref(dnote.path)}>Система за Downtime</a>.</p>{/if}
+          </section>
+          <section>
+            <h3>Копия на играта</h3>
+            <p class="muted small">При „Обнови дневника“ в края на сесия се пази копие в „{BACKUP_DIR}“.</p>
+            <div class="row"><button class="btn" onclick={() => backupNow('ръчно').then(() => (sessionMsg = 'Копието е записано.'))}>Запази копие сега</button><a class="btn" href="#/book">Хрониката като книга</a></div>
+            {#if backups.length}
+              <ul class="bk">{#each backups.slice(0, 8) as p (p)}<li><span>{p.slice(BACKUP_DIR.length).replace(/\.json$/, '')}</span><button class="link" onclick={() => restoreBackup(p)}>{restoreAsk === p ? 'Сигурен ли си? Натисни пак' : 'върни'}</button></li>{/each}</ul>
+            {/if}
           </section>
           <section>
             <h3>Край на сесията</h3>
@@ -679,6 +896,21 @@
   .hero b { color: #8fd6a8; }
   .hero b.low { color: #f0806a; }
   .more { align-self: center; width: auto; }
+  .recap, .rule { border: 1px solid #3c4a6a; background: #141a26; border-radius: 12px; padding: 10px 14px; display: grid; gap: 4px; font-size: 14px; }
+  .rule { border-color: #4a5aa0; }
+  .rule .prose { color: var(--ink); font: 15px/1.55 var(--sans); }
+  .rule .prose :global(p) { margin: 0 0 .5em; }
+  section .row input { flex: 1; min-width: 0; min-height: 36px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; color: var(--ink); }
+  .recap ul { margin: 0; padding-left: 18px; }
+  .recap p, .rule p { margin: 0; }
+  .rh { display: flex; justify-content: space-between; align-items: center; }
+  .rq { font-style: italic; color: var(--ink-2); }
+  .loot { border-color: #6b5426; background: #241d10; }
+  .tv { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px; }
+  .tv label { display: grid; gap: 2px; font-size: 12px; color: var(--ink-3); }
+  .tv select, .tv input { min-height: 32px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; color: var(--ink); padding: 0 6px; }
+  .bk { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+  .bk li { display: flex; justify-content: space-between; gap: 8px; }
   .others { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; padding: 6px 10px; border: 1px solid #2f5a42; border-radius: 8px; background: #16241c; font-size: 14px; }
   .partybar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: -6px; }
   .partybar .lbl { font: 700 11px var(--sans); color: var(--ink-3); letter-spacing: .08em; text-transform: uppercase; margin-right: 2px; }

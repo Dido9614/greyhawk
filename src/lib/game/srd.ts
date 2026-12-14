@@ -5,12 +5,14 @@
 import type { ParsedNote } from '../vault/parse'
 import type { Vault } from '../vault/vault'
 import { cleanText } from '../claude/prompt'
-import type { GameState, Hero, Item, Token } from './state'
+import { conditionNames, type GameState, type Hero, type Item, type Token } from './state'
 
-type Kind = 'item' | 'creature'
+type Kind = 'item' | 'creature' | 'spell' | 'condition'
 interface Index {
   item: Map<string, string>
   creature: Map<string, string>
+  spell: Map<string, string>
+  condition: Map<string, string>
 }
 const cache = new WeakMap<Vault, { size: number; index: Index }>()
 
@@ -30,6 +32,8 @@ function tagsOf(n: ParsedNote): string[] {
 function kindOfNote(n: ParsedNote): Kind | null {
   const t = tagsOf(n)
   if (t.includes('creature')) return 'creature'
+  if (t.includes('spell')) return 'spell'
+  if (t.includes('condition')) return 'condition'
   if (t.includes('equipment') || t.includes('magicitem')) return 'item'
   return null
 }
@@ -62,7 +66,7 @@ export function isConsumable(vault: Vault, path: string | undefined): boolean {
 function index(vault: Vault): Index {
   const hit = cache.get(vault)
   if (hit && hit.size === vault.notes.size) return hit.index
-  const idx: Index = { item: new Map(), creature: new Map() }
+  const idx: Index = { item: new Map(), creature: new Map(), spell: new Map(), condition: new Map() }
   for (const n of vault.notes.values()) {
     const k = kindOfNote(n)
     if (!k) continue
@@ -99,6 +103,51 @@ function lookup(vault: Vault, kind: Kind, name: string): string | undefined {
 
 /** Vault path of an item note (Scimitar, Potion of Healing, Studded Leather…). */
 export const findItem = (vault: Vault, name: string) => lookup(vault, 'item', name)
+export const findSpell = (vault: Vault, name: string) => lookup(vault, 'spell', name)
+export const findCondition = (vault: Vault, name: string) => lookup(vault, 'condition', name)
+
+/** Text of the SRD note for a condition name (Grappled…), without links. */
+export function conditionText(vault: Vault, en: string): string {
+  const p = findCondition(vault, en)
+  return p ? cleanText(vault.notes.get(p)!.body).replace(/\n+/g, ' ') : ''
+}
+
+export interface SpellInfo {
+  attack: boolean
+  save?: string
+  dmg?: string
+  dmgType?: string
+  heal?: string
+  conc: boolean
+  castTime?: string
+  range?: string
+}
+const SAVE_BG: Record<string, string> = { strength: 'СИЛ', dexterity: 'ЛОВ', constitution: 'ИЗД', intelligence: 'ИНТ', wisdom: 'МЪД', charisma: 'ХАР' }
+
+/** What a spell note says about attacks, saves and dice; cantrip dice grow with the hero's level. */
+export function spellInfo(vault: Vault, path: string, heroLevel = 1): SpellInfo | null {
+  const n = vault.notes.get(path)
+  if (!n) return null
+  const b = n.body
+  const save = /(Strength|Dexterity|Constitution|Intelligence|Wisdom|Charisma) saving throw/i.exec(b)
+  const dmg = /(\d+d\d+(?:\s*\+\s*\d+)?)\s+(\w+)\s+damage/i.exec(b)
+  const heal = /regains?\s+(?:a number of )?(?:Hit Points equal to\s+)?(\d+d\d+)/i.exec(b)
+  let dice = dmg?.[1].replace(/\s+/g, '')
+  if (dice && /Cantrip/i.test(b.slice(0, 300))) {
+    const tier = heroLevel >= 17 ? 4 : heroLevel >= 11 ? 3 : heroLevel >= 5 ? 2 : 1
+    dice = dice.replace(/^(\d+)d/, (_m, c: string) => `${Number(c) * tier}d`)
+  }
+  return {
+    attack: /spell attack/i.test(b),
+    ...(save ? { save: SAVE_BG[save[1].toLowerCase()] } : {}),
+    ...(dice ? { dmg: dice, dmgType: dmg![2] } : {}),
+    ...(heal ? { heal: heal[1] } : {}),
+    conc: /Concentration/i.test(/\*\*Duration:\*\*([^\n]*)/.exec(b)?.[1] ?? ''),
+    ...(/\*\*Casting Time:\*\*\s*([^\n]+)/.exec(b) ? { castTime: /\*\*Casting Time:\*\*\s*([^\n]+)/.exec(b)![1].trim() } : {}),
+    ...(/\*\*Range:\*\*\s*([^\n]+)/.exec(b) ? { range: /\*\*Range:\*\*\s*([^\n]+)/.exec(b)![1].trim() } : {}),
+  }
+}
+
 /** Vault path of a statblock (Bandit, Guard, Goblin Warrior…). */
 export const findCreature = (vault: Vault, name: string) => lookup(vault, 'creature', name)
 
@@ -245,6 +294,12 @@ export function linkNotes(g: GameState, vault: Vault): string[] {
     if (p) it.note = p
     else delete it.note
   }
+  for (const sp of g.hero.spells ?? []) {
+    if (sp.note && vault.notes.has(sp.note)) continue
+    const p = findSpell(vault, sp.name)
+    if (p) sp.note = p
+    else delete sp.note
+  }
   const linkStat = (t: { stat?: string; name: string }): string | undefined => {
     if (t.stat && vault.notes.has(t.stat)) return undefined
     const want = t.stat
@@ -307,6 +362,16 @@ export function srdRefs(g: GameState, vault: Vault, budget = 7000): { title: str
   for (const [path, who] of [...stats].slice(0, 5)) {
     const title = vault.notes.get(path)?.title ?? path
     add(`Статблок: ${title} (${[...new Set(who)].join(', ')})`, compactStat(vault, path))
+  }
+  // Conditions in play: the hero's, the tokens', the companions'.
+  const conds = new Set<string>()
+  const words = [...g.hero.conditions, ...g.battle.tokens.filter((t) => t.hp > 0).map((t) => t.cond), ...g.party.map((m) => m.cond)].join(', ')
+  for (const en of conditionNames(words)) conds.add(en)
+  if (g.hero.hp === 0) conds.add('Unconscious')
+  for (const en of conds) add(`Състояние: ${en}`, conditionText(vault, en))
+  if (g.hero.concentration) {
+    const p = findSpell(vault, g.hero.concentration)
+    if (p) add(`Концентрация: ${g.hero.concentration}`, cleanText(vault.notes.get(p)!.body.replace(/^####\s+/m, '')).slice(0, 900))
   }
   // Gear: weapons with their mastery, then other items with a note (equipped and magic first).
   const masteries = new Set<string>()

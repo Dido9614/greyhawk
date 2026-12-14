@@ -8,6 +8,7 @@
   import Welcome from './components/Welcome.svelte'
   import Table from './components/table/Table.svelte'
   import Turn from './components/Turn.svelte'
+  import Book from './components/Book.svelte'
 
   let menuOpen = $state(false)
   const title = $derived.by(() => {
@@ -44,6 +45,8 @@
           <NoteView path={app.route.path} heading={app.route.heading} />
         {:else if app.route.name === 'turn'}
           <Turn />
+        {:else if app.route.name === 'book'}
+          <Book />
         {:else if app.route.name === 'table'}
           <Table />
         {:else if app.route.name === 'maps'}

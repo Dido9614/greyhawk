@@ -42,6 +42,39 @@ export interface Hero {
   duel?: number
   inventory: Item[]
   money: Money
+  level?: number
+  /** Death saving throws while at 0 HP. */
+  death?: { s: number; f: number }
+  spells?: Spell[]
+  spellAttack?: number
+  spellDc?: number
+  /** Name of the spell the hero is concentrating on. */
+  concentration?: string
+}
+
+export interface Spell {
+  name: string
+  level: number // 0 = cantrip
+  note?: string
+  conc?: boolean
+  ritual?: boolean
+  /** Spell attack, when the spell makes one. */
+  attack?: boolean
+  /** Ability of the saving throw it forces (СИЛ, ЛОВ…). */
+  save?: string
+  /** A resource that lets it be cast without a slot (feat or species spells). */
+  free?: string
+  /** Prepared or always known (from the sheet). */
+  source?: string
+}
+
+/** Travelling between places: days pass, food is eaten, encounters are rolled. */
+export interface Travel {
+  on: boolean
+  day: number
+  dest: string
+  /** Vault note with the encounter/weather table for the terrain. */
+  table?: string
 }
 
 /** Something the hero carries. `note` links to the item's note in the vault (the SRD 2024). */
@@ -83,6 +116,8 @@ export interface Token {
   init?: number
   /** Statblock note in the vault (SRD Monster Manual or the adventure's). */
   stat?: string
+  /** Searched for loot already. */
+  looted?: boolean
 }
 
 export interface Area {
@@ -170,6 +205,15 @@ export interface GameState {
   fog: Record<string, Fog>
   recentMaps: string[]
   log: LogEntry[]
+  travel?: Travel
+  downtime?: Downtime
+}
+
+/** Downtime by the vault's rules: Marks of Prestige (never spent, a threshold), free days, the current training. */
+export interface Downtime {
+  mop: number
+  days: number
+  training?: { name: string; done: number; total: number }
 }
 
 export function emptyGame(): GameState {
@@ -197,6 +241,28 @@ function numRecord(v: unknown): Record<string, number> | null {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null
   const e = Object.entries(v as Record<string, unknown>).filter(([, x]) => typeof x === 'number' && Number.isFinite(x)) as [string, number][]
   return e.length ? Object.fromEntries(e) : null
+}
+export function parseDowntime(d: Partial<Downtime>, base?: Downtime): Downtime {
+  const tr = d.training
+  const out: Downtime = { mop: Math.max(0, Math.round(num(d.mop, base?.mop ?? 0))), days: Math.max(0, Math.round(num(d.days, base?.days ?? 0))) }
+  if (tr && typeof tr === 'object' && typeof tr.name === 'string' && tr.name.trim()) {
+    out.training = { name: tr.name.trim(), done: Math.max(0, Math.round(num(tr.done, 0))), total: Math.max(1, Math.round(num(tr.total, 1))) }
+  } else if (tr !== null && base?.training) out.training = base.training
+  return out
+}
+
+function parseSpell(x: Partial<Spell> & { name: string }): Spell {
+  return {
+    name: x.name,
+    level: Math.max(0, Math.min(9, Math.round(num(x.level, 0)))),
+    ...(typeof x.note === 'string' && x.note ? { note: x.note } : {}),
+    ...(x.conc ? { conc: true } : {}),
+    ...(x.ritual ? { ritual: true } : {}),
+    ...(x.attack ? { attack: true } : {}),
+    ...(typeof x.save === 'string' && x.save ? { save: x.save } : {}),
+    ...(typeof x.free === 'string' && x.free ? { free: x.free } : {}),
+    ...(typeof x.source === 'string' && x.source ? { source: x.source } : {}),
+  }
 }
 export function parseItem(it: Partial<Item> & { name: string }): Item {
   return {
@@ -263,6 +329,12 @@ export function parseGame(text: string): GameState {
       ...(numRecord(h.skills) ? { skills: numRecord(h.skills)! } : {}),
       ...(Array.isArray(h.weaponProfs) ? { weaponProfs: h.weaponProfs.map(String) } : {}),
       ...(typeof h.duel === 'number' && h.duel ? { duel: h.duel } : {}),
+      ...(typeof h.level === 'number' ? { level: h.level } : {}),
+      ...(h.death && typeof h.death === 'object' ? { death: { s: Math.max(0, Math.min(3, num(h.death.s, 0))), f: Math.max(0, Math.min(3, num(h.death.f, 0))) } } : {}),
+      ...(Array.isArray(h.spells) ? { spells: h.spells.filter((x) => x && typeof x.name === 'string').map(parseSpell) } : {}),
+      ...(typeof h.spellAttack === 'number' ? { spellAttack: h.spellAttack } : {}),
+      ...(typeof h.spellDc === 'number' ? { spellDc: h.spellDc } : {}),
+      ...(typeof h.concentration === 'string' && h.concentration ? { concentration: h.concentration } : {}),
       inventory: Array.isArray(h.inventory) ? h.inventory.filter((it) => it && typeof it.name === 'string').map(parseItem) : [],
       money: Object.fromEntries(COINS.map((k) => [k, Math.max(0, Math.round(num((h.money as Partial<Money> | undefined)?.[k], 0)))])) as unknown as Money,
     },
@@ -288,6 +360,7 @@ export function parseGame(text: string): GameState {
             ...(typeof t?.initBonus === 'number' ? { initBonus: t.initBonus } : {}),
             ...(typeof t?.init === 'number' ? { init: t.init } : {}),
             ...(typeof t?.stat === 'string' && t.stat ? { stat: t.stat } : {}),
+            ...(t?.looted === true ? { looted: true } : {}),
           }))
         : [],
       areas: Array.isArray(b.areas)
@@ -322,6 +395,10 @@ export function parseGame(text: string): GameState {
     ),
     recentMaps: Array.isArray(raw.recentMaps) ? raw.recentMaps.filter((x): x is string => typeof x === 'string').slice(0, 12) : [],
     log: Array.isArray(raw.log) ? raw.log.slice(-LOG_LIMIT).map((e) => ({ t: str(e?.t), text: str(e?.text) })) : [],
+    ...(raw.downtime && typeof raw.downtime === 'object' ? { downtime: parseDowntime(raw.downtime as Partial<Downtime>) } : {}),
+    ...(raw.travel && typeof raw.travel === 'object'
+      ? { travel: { on: (raw.travel as Travel).on === true, day: Math.max(1, num((raw.travel as Travel).day, 1)), dest: str((raw.travel as Travel).dest), ...(typeof (raw.travel as Travel).table === 'string' ? { table: (raw.travel as Travel).table } : {}) } }
+      : {}),
   }
 }
 
@@ -371,14 +448,38 @@ export function setHeroHp(g: GameState, hp: number) {
   if (h.hp !== before) addLog(g, `${h.name}: ${h.hp - before > 0 ? '+' : ''}${h.hp - before} HP → ${h.hp}/${h.maxHp}`)
   const pc = g.battle.tokens.find((t) => t.kind === 'pc' && t.name === h.name)
   if (pc) pc.hp = h.hp
+  clearDeathIfUp(g)
 }
 
 /** Damage goes to temporary HP first, as in the rules. */
 export function damageHero(g: GameState, amount: number) {
   const h = g.hero
+  if (amount > 0 && h.hp === 0) {
+    // Damage at 0 HP is a failed death save.
+    const d = (h.death ??= { s: 0, f: 0 })
+    d.f = Math.min(3, d.f + 1)
+    addLog(g, `${h.name}: щета при 0 HP, провал на спасяване срещу смърт (${d.f}/3)`)
+    return
+  }
   const fromTemp = Math.min(h.tempHp, amount)
   h.tempHp -= fromTemp
   setHeroHp(g, h.hp - (amount - fromTemp))
+  concentrationCheck(g, amount)
+}
+
+/** Taking damage while concentrating: the site asks for the Constitution save (DC 10 or half the damage). */
+export function concentrationCheck(g: GameState, damage: number) {
+  const h = g.hero
+  if (!h.concentration || damage <= 0) return
+  if (h.hp === 0) {
+    addLog(g, `${h.name}: концентрацията върху ${h.concentration} се прекъсва`)
+    delete h.concentration
+    if (g.roll?.label.startsWith('Концентрация')) g.roll = null
+    return
+  }
+  const dc = Math.max(10, Math.floor(damage / 2))
+  const bonus = h.saves?.['ИЗД'] ?? 0
+  g.roll = { label: `Концентрация (${h.concentration}), спасяване ИЗД срещу DC ${dc}`, formula: `d20${bonus ? (bonus > 0 ? '+' : '') + bonus : ''}` }
 }
 
 /** Puts a map on the table and remembers it among the recent ones. */
@@ -609,3 +710,75 @@ export function changeMoney(g: GameState, delta: Partial<Record<keyof Money, num
 }
 
 export const moneyText = (m: Money | undefined) => COINS.filter((k) => m?.[k]).map((k) => `${m![k]} ${k.toUpperCase()}`).join(', ') || '0 GP'
+
+// ---------- Levels ----------
+
+/** XP needed for each level (2024 rules), index = level − 1. */
+export const XP_LEVELS = [0, 300, 900, 2700, 6500, 14000, 23000, 34000, 48000, 64000, 85000, 100000, 120000, 140000, 165000, 195000, 225000, 265000, 305000, 355000]
+
+export function levelProgress(h: Hero): { level: number; xpLevel: number; next: number | null; from: number; ready: boolean } {
+  const xp = h.xp ?? 0
+  const xpLevel = XP_LEVELS.filter((v) => xp >= v).length
+  const level = h.level ?? xpLevel
+  const next = level < 20 ? XP_LEVELS[level] : null
+  return { level, xpLevel, next, from: XP_LEVELS[level - 1] ?? 0, ready: xpLevel > level }
+}
+
+// ---------- Death saving throws ----------
+
+/** Applies one death save roll (the d20 result). Returns what happened, in a short sentence. */
+export function deathSave(g: GameState, d20roll: number): string {
+  const h = g.hero
+  const d = (h.death ??= { s: 0, f: 0 })
+  let text: string
+  if (d20roll === 20) {
+    h.hp = 1
+    delete h.death
+    h.conditions = h.conditions.filter((c) => !/безсъзнание|стабилизиран/i.test(c))
+    text = `${h.name}: естествено 20 на спасяване срещу смърт, идва на себе си с 1 HP`
+  } else if (d20roll === 1) {
+    d.f = Math.min(3, d.f + 2)
+    text = `${h.name}: естествено 1 на спасяване срещу смърт, два провала (${d.s}/3 успеха, ${d.f}/3 провала)`
+  } else if (d20roll >= 10) {
+    d.s = Math.min(3, d.s + 1)
+    text = `${h.name}: успешно спасяване срещу смърт (${d.s}/3 успеха, ${d.f}/3 провала)`
+  } else {
+    d.f = Math.min(3, d.f + 1)
+    text = `${h.name}: неуспешно спасяване срещу смърт (${d.s}/3 успеха, ${d.f}/3 провала)`
+  }
+  if (h.death && h.death.s >= 3) {
+    if (!h.conditions.includes('стабилизиран')) h.conditions.push('стабилизиран')
+    text += '. Стабилизиран е.'
+  } else if (h.death && h.death.f >= 3) {
+    if (!h.conditions.includes('мъртъв')) h.conditions.push('мъртъв')
+    text += '. Балмонд умира.'.replace('Балмонд', h.name)
+  }
+  addLog(g, text)
+  return text
+}
+
+/** Clears the death saves once the hero has HP again. */
+export function clearDeathIfUp(g: GameState) {
+  if (g.hero.hp > 0 && g.hero.death) {
+    delete g.hero.death
+    g.hero.conditions = g.hero.conditions.filter((c) => !/^(стабилизиран|в безсъзнание)$/i.test(c))
+  }
+}
+
+// ---------- Conditions ----------
+
+/** Bulgarian condition words → the SRD 2024 condition note names. */
+export const CONDITION_EN: Record<string, string> = {
+  заслепен: 'Blinded', омаян: 'Charmed', оглушен: 'Deafened', изтощение: 'Exhaustion', изтощен: 'Exhaustion', уплашен: 'Frightened',
+  сграбчен: 'Grappled', неспособен: 'Incapacitated', невидим: 'Invisible', парализиран: 'Paralyzed', вкаменен: 'Petrified',
+  отровен: 'Poisoned', повален: 'Prone', обездвижен: 'Restrained', зашеметен: 'Stunned', 'в безсъзнание': 'Unconscious', безсъзнание: 'Unconscious',
+}
+
+/** SRD condition names found in a free-text condition string ("отровен, повален" → Poisoned, Prone). */
+export function conditionNames(text: string): string[] {
+  const t = text.toLowerCase()
+  const out = new Set<string>()
+  for (const [bg, en] of Object.entries(CONDITION_EN)) if (t.includes(bg)) out.add(en)
+  for (const en of new Set(Object.values(CONDITION_EN))) if (t.includes(en.toLowerCase())) out.add(en)
+  return [...out]
+}

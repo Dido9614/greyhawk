@@ -1,4 +1,4 @@
-import { addCompanion, addLog, changeItems, changeMoney, COINS, d20, ensurePartyTokens, moneyText, newTokenId, removeCompanion, setCompanionHp, setMap, type Companion, type GameState, type Money, type Quest, type RollRequest, type Token, type TokenKind } from '../game/state'
+import { addCompanion, addLog, parseDowntime, changeItems, changeMoney, clearDeathIfUp, COINS, concentrationCheck, d20, ensurePartyTokens, moneyText, newTokenId, removeCompanion, setCompanionHp, setMap, type Companion, type GameState, type Money, type Quest, type RollRequest, type Token, type TokenKind } from '../game/state'
 
 export interface Changes {
   scene?: string
@@ -15,7 +15,9 @@ export interface Changes {
   money?: Partial<Record<keyof Money, number>>
   /** File name of a battle map in the vault (the site turns it into a path before applying). */
   map?: string
-  hero?: { hp?: number; tempHp?: number; conditions?: string[]; resources?: Record<string, number> }
+  hero?: { hp?: number; tempHp?: number; conditions?: string[]; resources?: Record<string, number>; concentration?: string | null; death?: { s?: number; f?: number } }
+  travel?: { on?: boolean; day?: number; dest?: string }
+  downtime?: { mop?: number; days?: number; training?: { name: string; done?: number; total?: number } | null }
   tokens?: Record<string, Partial<Pick<Token, 'x' | 'y' | 'hp' | 'maxHp' | 'cond' | 'hidden' | 'name' | 'speed'>>>
   add?: Partial<Token>[]
   remove?: string[]
@@ -143,6 +145,10 @@ export function describe(game: GameState, c: Changes): string[] {
     const parts = COINS.filter((k) => isNum(c.money![k]) && c.money![k]).map((k) => `${c.money![k]! > 0 ? '+' : ''}${c.money![k]} ${k.toUpperCase()}`)
     if (parts.length) out.push('Пари: ' + parts.join(', '))
   }
+  if (c.hero?.concentration) out.push(`Концентрация: ${c.hero.concentration}`)
+  if (c.downtime?.mop !== undefined && c.downtime.mop !== (game.downtime?.mop ?? 0)) out.push(`MoP: ${game.downtime?.mop ?? 0} → ${c.downtime.mop}`)
+  if (c.downtime?.training?.name) out.push(`Обучение: ${c.downtime.training.name} ${c.downtime.training.done ?? 0}/${c.downtime.training.total ?? '?'} дни`)
+  if (c.travel?.on === false && game.travel?.on) out.push('Пътуването свърши')
   if (typeof c.map === 'string' && c.map && c.map !== game.battle.map) out.push('Нова карта: ' + c.map.split('/').pop()!.replace(/\.\w+$/, ''))
   for (const id of c.remove ?? []) {
     const cur = game.battle.tokens.find((k) => k.id === id)
@@ -179,6 +185,7 @@ export function applyChanges(game: GameState, c: Changes) {
     ? { label: String(c.roll.label ?? 'Хвърляне'), formula: c.roll.formula, ...(c.roll.mode === 'adv' || c.roll.mode === 'dis' ? { mode: c.roll.mode } : {}) }
     : null
   if (c.hero) {
+    const hpBefore = h.hp + h.tempHp
     if (isNum(c.hero.hp)) h.hp = Math.max(0, Math.min(h.maxHp, Math.round(c.hero.hp)))
     if (isNum(c.hero.tempHp)) h.tempHp = Math.max(0, Math.round(c.hero.tempHp))
     if (Array.isArray(c.hero.conditions)) h.conditions = c.hero.conditions.map(String).filter(Boolean)
@@ -188,6 +195,28 @@ export function applyChanges(game: GameState, c: Changes) {
     }
     const pc = game.battle.tokens.find((t) => t.kind === 'pc' && t.name === h.name)
     if (pc) pc.hp = h.hp
+    if (c.hero.concentration === null || c.hero.concentration === '') delete h.concentration
+    else if (typeof c.hero.concentration === 'string') h.concentration = c.hero.concentration
+    if (c.hero.death && typeof c.hero.death === 'object') {
+      h.death = { s: Math.max(0, Math.min(3, Math.round(c.hero.death.s ?? h.death?.s ?? 0))), f: Math.max(0, Math.min(3, Math.round(c.hero.death.f ?? h.death?.f ?? 0))) }
+    }
+    clearDeathIfUp(game)
+    const lost = hpBefore - (h.hp + h.tempHp)
+    // The DM hurt a concentrating hero and asked for nothing else: the site asks for the save.
+    if (lost > 0 && !(c.roll && typeof c.roll.formula === 'string')) concentrationCheck(game, lost)
+  }
+  if (c.downtime && typeof c.downtime === 'object') {
+    const before = game.downtime
+    game.downtime = parseDowntime(c.downtime as never, before ?? { mop: 0, days: 0 })
+    const d = game.downtime
+    if (d.mop !== (before?.mop ?? 0)) addLog(game, `MoP: ${before?.mop ?? 0} → ${d.mop}`)
+    if (d.training && (d.training.done !== before?.training?.done || d.training.name !== before?.training?.name)) addLog(game, `Обучение: ${d.training.name} ${d.training.done}/${d.training.total} дни`)
+  }
+  if (c.travel && typeof c.travel === 'object') {
+    const t = (game.travel ??= { on: false, day: 1, dest: '' })
+    if (typeof c.travel.on === 'boolean') t.on = c.travel.on
+    if (isNum(c.travel.day)) t.day = Math.max(1, Math.round(c.travel.day))
+    if (typeof c.travel.dest === 'string') t.dest = c.travel.dest
   }
   for (const [id, t] of Object.entries(c.tokens ?? {})) {
     const cur = game.battle.tokens.find((k) => k.id === id)

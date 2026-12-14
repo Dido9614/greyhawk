@@ -1,12 +1,12 @@
 <script lang="ts">
   import { app } from '../../lib/app.svelte'
   import type { Mode } from '../../lib/game/dice'
-  import { changeItems, COINS } from '../../lib/game/state'
-  import { attacksOf, findItem, isConsumable, searchNotes } from '../../lib/game/srd'
+  import { addLog, changeItems, COINS, type Spell } from '../../lib/game/state'
+  import { attacksOf, findItem, isConsumable, searchNotes, spellInfo } from '../../lib/game/srd'
   import type { GameStore } from '../../lib/game/store.svelte'
   import { noteHref } from '../../lib/vault/render'
 
-  let { store, onroll, onuse }: { store: GameStore; onroll: (label: string, formula: string, mode: Mode) => void; onuse: (text: string) => void } = $props()
+  let { store, onroll, onuse, onnote }: { store: GameStore; onroll: (label: string, formula: string, mode: Mode) => void; onuse: (text: string) => void; onnote?: (path: string) => void } = $props()
 
   const vault = $derived(app.vault!)
   const h = $derived(store.game.hero)
@@ -14,6 +14,52 @@
   let mode = $state<Mode>(undefined)
   const sg = (n: number) => (n >= 0 ? '+' + n : String(n))
   const d20 = (n: number) => 'd20' + (n ? sg(n) : '')
+
+  // ---- Spells ----
+  /** Spell slot resources by level: "Клетки 1-во ниво", "Клетки на пакта (2-ро ниво)". */
+  const slots = $derived(
+    h.resources
+      .map((r, i) => ({ r, i, level: Number(/^Клетки(?: на пакта)?\D*(\d)/.exec(r.name)?.[1] ?? 0) }))
+      .filter((x) => x.level > 0)
+      .sort((a, b) => a.level - b.level),
+  )
+  /** "Unseen Servant (безплатно)" on the table is the same resource as "Unseen Servant" on the sheet. */
+  const base = (x: string) => x.replace(/\s*\(.*?\)\s*$/, '').trim().toLowerCase()
+  const freeRes = (sp: Spell) => (sp.free ? store.game.hero.resources.find((r) => base(r.name) === base(sp.free!) && r.cur > 0) : undefined)
+  const spellLevel = (n: number) => (n ? `${n}-во` : 'заговор')
+  let slotFor = $state<Record<string, number>>({})
+  function canCast(sp: Spell): boolean {
+    if (sp.level === 0) return true
+    if (freeRes(sp)) return true
+    return slots.some((x) => x.level >= sp.level && x.r.cur > 0)
+  }
+  function cast(sp: Spell) {
+    const g = store.game
+    let how = ''
+    if (sp.level > 0) {
+      const free = freeRes(sp)
+      if (free) {
+        free.cur -= 1
+        how = ' (безплатното използване)'
+      } else {
+        const want = slotFor[sp.name] ?? slots.find((x) => x.level >= sp.level && x.r.cur > 0)?.level
+        const slot = slots.find((x) => x.level === want && x.r.cur > 0) ?? slots.find((x) => x.level >= sp.level && x.r.cur > 0)
+        if (!slot) return
+        g.hero.resources[slot.i].cur -= 1
+        how = ` (клетка ${spellLevel(slot.level)} ниво)`
+      }
+    }
+    const info = sp.note ? spellInfo(vault, sp.note, h.level ?? 1) : null
+    if (sp.conc || info?.conc) {
+      if (g.hero.concentration) addLog(g, `${g.hero.name}: край на концентрацията върху ${g.hero.concentration}`)
+      g.hero.concentration = sp.name
+    }
+    addLog(g, `${g.hero.name} прави ${sp.name}${how}`)
+    store.changed()
+    if (sp.note) onnote?.(sp.note)
+    onuse(`Правя ${sp.name}${how}.${info?.save && h.spellDc ? ` Спасяване ${info.save} срещу DC ${h.spellDc}.` : ''}`)
+  }
+  const spellRows = $derived((h.spells ?? []).map((sp) => ({ sp, info: sp.note ? spellInfo(vault, sp.note, h.level ?? 1) : null })))
 
   // ---- Inventory ----
   function qty(name: string, d: number) {
@@ -83,6 +129,33 @@
     </ul>
   {:else}
     <p class="muted small">Няма оръжия. Добави оръжие в снаряжението по-долу (име от SRD, напр. Scimitar).</p>
+  {/if}
+
+  {#if spellRows.length}
+    <h3>Заклинания <span class="sub">атака {sg(h.spellAttack ?? 0)} · DC {h.spellDc ?? '?'}</span></h3>
+    {#if slots.length}<p class="slots">{#each slots as x (x.r.name)}<span>{spellLevel(x.level)}: {#each Array(x.r.max) as _, k}<i class:on={k < x.r.cur}></i>{/each}</span>{/each}</p>{/if}
+    <ul class="spl">
+      {#each spellRows as { sp, info } (sp.name)}
+        <li>
+          <div class="sn">
+            {#if sp.note}<a href={noteHref(sp.note)} title="Заклинанието в SRD">{sp.name}</a>{:else}<span>{sp.name}</span>{/if}
+            <span class="lv">{spellLevel(sp.level)}{sp.conc || info?.conc ? ' · К' : ''}{sp.ritual ? ' · Р' : ''}{sp.free ? ' · безпл.' : ''}</span>
+          </div>
+          <div class="ab">
+            <button class="roll cast" onclick={() => cast(sp)} disabled={!canCast(sp)}>Направи</button>
+            {#if sp.level > 0 && !sp.free && slots.filter((x) => x.level >= sp.level).length > 1}
+              <select aria-label="Клетка за {sp.name}" onchange={(e) => (slotFor[sp.name] = +e.currentTarget.value)}>
+                {#each slots.filter((x) => x.level >= sp.level) as x (x.level)}<option value={x.level}>{spellLevel(x.level)} ниво</option>{/each}
+              </select>
+            {/if}
+            {#if sp.attack || info?.attack}<button class="roll" onclick={() => onroll(`Атака със заклинание ${sp.name}`, d20(h.spellAttack ?? 0), mode)}>Атака {sg(h.spellAttack ?? 0)}</button>{/if}
+            {#if info?.dmg}<button class="roll" onclick={() => onroll(`Щета от ${sp.name}`, info.dmg!, undefined)}>Щета {info.dmg} {info.dmgType}</button>{/if}
+            {#if info?.heal}<button class="roll" onclick={() => onroll(`Лекуване от ${sp.name}`, info.heal!, undefined)}>Лек {info.heal}</button>{/if}
+            {#if info?.save}<span class="muted small">спас. {info.save}</span>{/if}
+          </div>
+        </li>
+      {/each}
+    </ul>
   {/if}
 
   {#if h.saves && h.skills}
@@ -165,4 +238,15 @@
   .ov input { min-height: 28px; width: 70px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; }
   .ov input[name='dmg'] { flex: 1; }
   .small { font-size: 12px; margin: 0; }
+  .sub { font: 500 12px var(--sans); color: var(--ink-3); margin-left: 6px; }
+  .slots { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--ink-2); margin: 0 0 6px; }
+  .slots i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; border: 1px solid #6a6fb0; margin-left: 2px; }
+  .slots i.on { background: #7a84e0; }
+  .spl { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .spl li { border: 1px solid #343a5a; border-radius: 8px; padding: 6px 8px; background: var(--bg); display: grid; gap: 4px; }
+  .sn { display: flex; justify-content: space-between; gap: 6px; }
+  .lv { font-size: 12px; color: var(--ink-3); }
+  .cast { border-color: #4a5aa0; }
+  .cast:disabled { opacity: .4; }
+  select { min-height: 30px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; color: var(--ink); font-size: 12px; }
 </style>
