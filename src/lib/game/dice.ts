@@ -50,10 +50,15 @@ export function secureRandom(): number {
   return a[0] / 2 ** 32
 }
 
-export function roll(formula: string, mode?: Mode, rng: () => number = secureRandom): RollResult {
+/**
+ * Rolls a formula. Only attack rolls can be critical (a natural 20, or the table's rule of two equal d20s);
+ * for checks and saves a natural 20 is just shown as such.
+ */
+export function roll(formula: string, mode?: Mode, rng: () => number = secureRandom, attack = true): RollResult {
   const { groups, mod } = parseFormula(formula)
   const die = (s: number) => 1 + Math.floor(rng() * s)
   let crit = false
+  let nat20 = false
   let fumble = false
   const out: RollResult['groups'] = []
   let total = mod
@@ -90,7 +95,11 @@ export function roll(formula: string, mode?: Mode, rng: () => number = secureRan
     return `${g.sign < 0 ? '−' : ''}d${g.sides}: ${shown}`
   })
   const modText = mod ? (mod > 0 ? ` +${mod}` : ` −${-mod}`) : ''
-  const tag = crit ? ' · КРИТИЧНО!' : fumble ? ' · естествено 1' : ''
+  if (!attack && crit) {
+    crit = false
+    nat20 = out.some((g) => g.sides === 20 && g.kept.includes(20))
+  }
+  const tag = crit ? ' · КРИТИЧНО!' : nat20 ? ' · естествено 20' : fumble ? ' · естествено 1' : ''
   return { formula, mode, total, groups: out, mod, crit, fumble, text: `${total} (${parts.join(', ')}${modText})${tag}` }
 }
 

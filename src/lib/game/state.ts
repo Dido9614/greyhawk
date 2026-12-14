@@ -250,7 +250,7 @@ export function parseGame(text: string): GameState {
       ac: num(h.ac, base.hero.ac),
       speed: num(h.speed, base.hero.speed),
       resources: Array.isArray(h.resources)
-        ? h.resources.map((r) => ({ name: str(r?.name, '?'), cur: num(r?.cur, 0), max: num(r?.max, 1), reset: (['short', 'long', 'none'].includes(r?.reset as string) ? r.reset : 'long') as Reset }))
+        ? h.resources.filter((r) => r && !/^(undefined|null)$/i.test(String(r.name))).map((r) => ({ name: str(r?.name, '?'), cur: num(r?.cur, 0), max: num(r?.max, 1), reset: (['short', 'long', 'none'].includes(r?.reset as string) ? r.reset : 'long') as Reset }))
         : [],
       conditions: Array.isArray(h.conditions) ? h.conditions.map(String) : [],
       notes: str(h.notes),

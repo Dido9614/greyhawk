@@ -359,17 +359,19 @@
     const req = store?.game.roll
     if (!req) return
     try {
-      const r = roll(req.formula, req.mode)
+      const r = roll(req.formula, req.mode, undefined, isAttack(req.label))
       lastRoll = { label: req.label, r }
       addToAction(`${req.label}: ${r.text}`)
     } catch (e) {
       err = (e as Error).message
     }
   }
+  /** Attack rolls can crit; checks, saves and initiative cannot. */
+  const isAttack = (label: string) => /атак|attack|удар|изстрел/i.test(label) && !/щета|damage/i.test(label)
   /** A roll from the character sheet (skill, save, attack, damage). */
   function rollSheet(label: string, formula: string, mode: Mode) {
     try {
-      const r = roll(formula, mode)
+      const r = roll(formula, mode, undefined, isAttack(label))
       lastRoll = { label: label + (mode ? ' ' + modeLabel(mode) : ''), r }
       addToAction(`${label}${mode ? ' ' + modeLabel(mode) : ''}: ${r.text}`)
     } catch (e) {
@@ -379,7 +381,7 @@
   function rollTray(formula = trayFormula, mode = trayMode) {
     trayErr = ''
     try {
-      const r = roll(formula, mode)
+      const r = roll(formula, mode, undefined, false)
       lastRoll = { label: formula + (mode ? ' ' + modeLabel(mode) : ''), r }
       addToAction(`Хвърлям ${formula}${mode ? ' ' + modeLabel(mode) : ''}: ${r.text}`)
     } catch (e) {

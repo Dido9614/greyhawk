@@ -149,3 +149,33 @@ describe('memory and maps', () => {
     expect(findMap(v, 'map-02-001.the-way-is-blocked')).toBe('5. Приключения/X/map-02-001.the-way-is-blocked.jpg')
   })
 })
+
+import { roll } from './dice'
+describe('fixes', () => {
+  it('only attack rolls are critical', () => {
+    const twenty = () => 0.99
+    expect(roll('d20+3', undefined, twenty, true).text).toMatch(/КРИТИЧНО/)
+    const check = roll('d20+3', undefined, twenty, false)
+    expect(check.crit).toBe(false)
+    expect(check.text).toMatch(/естествено 20$/)
+    // Two equal dice with advantage: critical only on an attack.
+    const tens = () => 0.45
+    expect(roll('d20', 'adv', tens, true).crit).toBe(true)
+    expect(roll('d20', 'adv', tens, false).text).not.toMatch(/КРИТИЧНО/)
+  })
+
+  it('takes a spell name from its definition and never makes an "undefined" resource', () => {
+    const d = structuredClone(fixture) as { data: { spells: Record<string, unknown[]> } }
+    d.data.spells.feat.push({ definition: { name: 'Misty Step' }, limitedUse: { maxUses: 1, numberUsed: 0, resetType: 2 } })
+    d.data.spells.feat.push({ limitedUse: { maxUses: 1, numberUsed: 0, resetType: 2 } })
+    const h = parseDdb(d)
+    expect(h.resources.map((r) => r.name)).toContain('Misty Step')
+    expect(h.resources.some((r) => /undefined/.test(r.name))).toBe(false)
+    const g = emptyGame()
+    g.hero.resources.push({ name: 'undefined', cur: 1, max: 1, reset: 'long' })
+    importHero(g, h)
+    expect(g.hero.resources.some((r) => r.name === 'undefined')).toBe(false)
+    const saved = parseGame(JSON.stringify({ hero: { resources: [{ name: 'undefined', cur: 1, max: 1 }, { name: 'Second Wind', cur: 2, max: 2 }] } }))
+    expect(saved.hero.resources.map((r) => r.name)).toEqual(['Second Wind'])
+  })
+})

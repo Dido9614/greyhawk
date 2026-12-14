@@ -32,6 +32,7 @@ export const SKILLS: [string, string, number][] = [
   ['performance', 'Изпълнение', 5], ['persuasion', 'Убеждаване', 5], ['religion', 'Религия', 3], ['sleight-of-hand', 'Ловкост на ръцете', 1],
   ['stealth', 'Промъкване', 1], ['survival', 'Оцеляване', 4],
 ]
+const BAD_NAME = /^(undefined|null|\?)$/i
 const MARTIAL_CLASSES = ['barbarian', 'fighter', 'paladin', 'ranger']
 
 type Json = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -113,16 +114,21 @@ export function parseDdb(input: string | Json): DdbHero {
   // Limited-use features (actions of every source) and spells with their own uses.
   const resources: Resource[] = []
   const reset = (t: number): Reset => (t === 1 ? 'short' : t === 2 || t === 3 ? 'long' : 'none')
-  const addUse = (name: string, lu: Json | null | undefined) => {
-    if (!lu) return
+  const addUse = (name: string | undefined, lu: Json | null | undefined) => {
+    if (!lu || !name || name === 'undefined' || name === 'null') return
     let max = n(lu.maxUses)
     if (lu.useProficiencyBonus) max = lu.proficiencyBonusOperator === 2 ? max * prof : prof
     if (lu.statModifierUsesId) max = Math.max(1, mod(scores[lu.statModifierUsesId - 1] ?? 10))
     if (max <= 0 || resources.some((r) => r.name === name)) return
     resources.push({ name, max, cur: Math.max(0, max - n(lu.numberUsed)), reset: reset(n(lu.resetType)) })
   }
-  for (const list of Object.values((d.actions ?? {}) as Record<string, Json[]>)) for (const a of list ?? []) addUse(String(a.name), a.limitedUse)
-  for (const list of Object.values((d.spells ?? {}) as Record<string, Json[]>)) for (const s of list ?? []) addUse(String(s.name), s.limitedUse)
+  // The name is on the entry itself or, for most spells, only in its definition.
+  const nameOf = (x: Json): string | undefined => {
+    const v = x?.name ?? x?.definition?.name
+    return typeof v === 'string' && v.trim() ? v.trim() : undefined
+  }
+  for (const list of Object.values((d.actions ?? {}) as Record<string, Json[]>)) for (const a of list ?? []) addUse(nameOf(a), a.limitedUse)
+  for (const list of Object.values((d.spells ?? {}) as Record<string, Json[]>)) for (const s of list ?? []) addUse(nameOf(s), s.limitedUse)
 
   // Spell slots from the class levels (D&D Beyond does not store the totals).
   let casterLevel = 0
@@ -232,6 +238,7 @@ export function importHero(game: GameState, h: DdbHero) {
   g.speed = h.speed
   g.initBonus = h.initBonus
   g.ddbId = h.id
+  g.resources = g.resources.filter((r) => !BAD_NAME.test(r.name))
   for (const r of h.resources) {
     const i = g.resources.findIndex((x) => sameResource(x.name, r.name))
     if (i >= 0) g.resources[i] = { ...r, name: g.resources[i].name } // keep the table's wording
