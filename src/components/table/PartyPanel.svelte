@@ -4,6 +4,7 @@
   import type { GameStore } from '../../lib/game/store.svelte'
   import { noteHref } from '../../lib/vault/render'
   import { searchNotes, statNumbers } from '../../lib/game/srd'
+  import Avatar from '../Avatar.svelte'
 
   let { store, oncenter }: { store: GameStore; oncenter: (id: string) => void } = $props()
 
@@ -139,7 +140,7 @@
       {@const pct = Math.max(0, Math.min(1, m.hp / Math.max(1, m.maxHp)))}
       <li class:out={m.hp <= 0}>
         <div class="top">
-          <span class="av" aria-hidden="true">{m.name.slice(0, 2)}</span>
+          <Avatar img={m.img} text={m.name} size={34} />
           <div class="who">
             <b>{m.name}</b>
             <span>{m.role || 'спътник'} · AC {m.ac}</span>
@@ -207,7 +208,6 @@
   .party li { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--bg); display: grid; gap: 6px; }
   .party li.out { opacity: .55; }
   .top { display: flex; align-items: center; gap: 8px; }
-  .av { width: 34px; height: 34px; border-radius: 50%; background: #3c8a5f; color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 13px; flex: none; }
   .who { flex: 1; display: grid; line-height: 1.25; overflow: hidden; }
   .who b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .who span { font-size: 12px; color: var(--ink-3); }

@@ -3,10 +3,11 @@
   import type { Mode } from '../../lib/game/dice'
   import { addLog, changeItems, COINS, type Spell } from '../../lib/game/state'
   import { attacksOf, findItem, isConsumable, searchNotes, spellInfo } from '../../lib/game/srd'
+  import { spellArea } from '../../lib/game/extras'
   import type { GameStore } from '../../lib/game/store.svelte'
   import { noteHref } from '../../lib/vault/render'
 
-  let { store, onroll, onuse, onnote }: { store: GameStore; onroll: (label: string, formula: string, mode: Mode) => void; onuse: (text: string) => void; onnote?: (path: string) => void } = $props()
+  let { store, onroll, onuse, onnote, ontemplate }: { store: GameStore; onroll: (label: string, formula: string, mode: Mode) => void; onuse: (text: string) => void; onnote?: (path: string) => void; ontemplate?: (name: string, note: string | undefined) => void } = $props()
 
   const vault = $derived(app.vault!)
   const h = $derived(store.game.hero)
@@ -59,7 +60,7 @@
     if (sp.note) onnote?.(sp.note)
     onuse(`Правя ${sp.name}${how}.${info?.save && h.spellDc ? ` Спасяване ${info.save} срещу DC ${h.spellDc}.` : ''}`)
   }
-  const spellRows = $derived((h.spells ?? []).map((sp) => ({ sp, info: sp.note ? spellInfo(vault, sp.note, h.level ?? 1) : null })))
+  const spellRows = $derived((h.spells ?? []).map((sp) => ({ sp, info: sp.note ? spellInfo(vault, sp.note, h.level ?? 1) : null, area: sp.note ? spellArea(vault.notes.get(sp.note)?.body ?? '') : null })))
 
   // ---- Inventory ----
   function qty(name: string, d: number) {
@@ -135,7 +136,7 @@
     <h3>Заклинания <span class="sub">атака {sg(h.spellAttack ?? 0)} · DC {h.spellDc ?? '?'}</span></h3>
     {#if slots.length}<p class="slots">{#each slots as x (x.r.name)}<span>{spellLevel(x.level)}: {#each Array(x.r.max) as _, k}<i class:on={k < x.r.cur}></i>{/each}</span>{/each}</p>{/if}
     <ul class="spl">
-      {#each spellRows as { sp, info } (sp.name)}
+      {#each spellRows as { sp, info, area } (sp.name)}
         <li>
           <div class="sn">
             {#if sp.note}<a href={noteHref(sp.note)} title="Заклинанието в SRD">{sp.name}</a>{:else}<span>{sp.name}</span>{/if}
@@ -151,6 +152,7 @@
             {#if sp.attack || info?.attack}<button class="roll" onclick={() => onroll(`Атака със заклинание ${sp.name}`, d20(h.spellAttack ?? 0), mode)}>Атака {sg(h.spellAttack ?? 0)}</button>{/if}
             {#if info?.dmg}<button class="roll" onclick={() => onroll(`Щета от ${sp.name}`, info.dmg!, undefined)}>Щета {info.dmg} {info.dmgType}</button>{/if}
             {#if info?.heal}<button class="roll" onclick={() => onroll(`Лекуване от ${sp.name}`, info.heal!, undefined)}>Лек {info.heal}</button>{/if}
+            {#if area && ontemplate}<button class="roll" onclick={() => ontemplate(sp.name, sp.note)} title="Постави зоната на картата и виж кой е вътре">Шаблон {area.text}</button>{/if}
             {#if info?.save}<span class="muted small">спас. {info.save}</span>{/if}
           </div>
         </li>

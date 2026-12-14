@@ -119,3 +119,18 @@ export function dropLastTurn(md: string): string {
   const i = md.search(/^## Ход \d+[^\n]*$(?![\s\S]*^## Ход \d+)/m)
   return i < 0 ? md : md.slice(0, i).replace(/\s*$/, '\n')
 }
+
+/** Replaces the DM text (and/or the player's line) of turn n, keeping everything else of the file as it was. */
+export function replaceTurn(md: string, n: number, change: { dm?: string; player?: string }): string {
+  const parts = md.split(/^(?=## Ход \d+)/m)
+  return parts
+    .map((part) => {
+      const m = HEAD_RE.exec(part)
+      if (!m || m.index !== 0 || Number(m[1]) !== n) return part
+      const t = parseStory(part)[0]
+      if (!t) return part
+      const tail = /\n*$/.exec(part)?.[0] ?? '\n'
+      return formatTurn({ ...t, dm: change.dm ?? t.dm, player: change.player ?? t.player }).replace(/\n*$/, '') + (tail.length > 1 ? tail : '\n\n')
+    })
+    .join('')
+}

@@ -12,9 +12,13 @@
   import InitiativePanel from './table/InitiativePanel.svelte'
   import PartyPanel from './table/PartyPanel.svelte'
   import SheetPanel from './table/SheetPanel.svelte'
+  import Avatar from './Avatar.svelte'
   import { findMap, linkNotes, mapChoices, mapName, srdRefs } from '../lib/game/srd'
   import { crOf, downtimeNote, encounterTables, gearOf, regionFor, seasonOfMonth, SEASONS, travelDay, type Season } from '../lib/game/travel'
   import { buildRulesPrompt, RULES_MODEL } from '../lib/claude/rules'
+  import { replaceTurn } from '../lib/claude/story'
+  import { addDays, awardXp, dateText, difficulty, factionList, findFaction, GH_MONTHS, markClues, monthOf, moons, parseClues, portraitOf, seasonOf, spellArea, toDoy, tokensInArea } from '../lib/game/extras'
+  import { fogRect, fogOf, levelProgress, type Area, type AreaShape } from '../lib/game/state'
   import { addLog, changeItems, parseGame, serializeGame } from '../lib/game/state'
   import TokenList from './table/TokenList.svelte'
   import { modeLabel, roll, type Mode, type RollResult } from '../lib/game/dice'
@@ -78,7 +82,17 @@
   let q = $state('')
   const hits = $derived(q.trim().length > 1 ? vault.find(q, 6).filter((h) => !listed.includes(h.id)) : [])
 
-  const refs = $derived(store ? srdRefs(store.game, vault) : [])
+  const diff = $derived(store && store.game.battle.tokens.some((t) => t.kind === 'foe' && t.hp > 0 && !t.hidden) ? difficulty(store.game, vault, levelProgress(store.game.hero).level) : null)
+  const refs = $derived(
+    store
+      ? [
+          ...srdRefs(store.game, vault),
+          ...(diff
+            ? [{ title: 'Трудност на срещата (2024)', text: `Врагове на масата: ${diff.xp} XP, трудност ${diff.label}. Бюджет за групата (${diff.members}): ниска ${diff.low}, умерена ${diff.moderate}, висока ${diff.high} XP.` }]
+            : [{ title: 'Бюджет за срещи (2024)', text: (() => { const d = difficulty(store.game, vault, levelProgress(store.game.hero).level); return `За групата (${d.members}): ниска ${d.low}, умерена ${d.moderate}, висока ${d.high} XP. Не прекалявай над високата без причина в историята.` })() }]),
+        ]
+      : [],
+  )
   const maps = $derived(store ? mapChoices(store.game, vault).map(mapName) : [])
   const promptInput = $derived(
     store ? { game: store.game, solo, notes: chosen.map((p) => vault.notes.get(p)!), journalTail: journalTail(journal), action, includeSecrets, lastReply: lastReplyContext(turns), refs, maps } : null,
@@ -204,7 +218,7 @@
   const preview = $derived(parsed?.changes && store ? describe(store.game, parsed.changes) : [])
 
   // Undo of the last added reply: the table, story and journal as they were.
-  let undo = $state<{ game: GameState; story: string; journal: string } | null>(null)
+  let undo = $state<{ game: GameState; story: string; journal: string; player: string; solo: string } | null>(null)
 
   async function addReply() {
     if (!store || !parsed) return
@@ -214,7 +228,7 @@
     }
     busy = true
     try {
-      const before = { game: $state.snapshot(store.game) as GameState, story, journal }
+      const before = { game: $state.snapshot(store.game) as GameState, story, journal, player: action.trim(), solo: soloText }
       const c = parsed.changes
       const summary = c ? describe(store.game, c).filter((l) => !/^(Запис в хрониката|Нова сцена|Място:|Хвърли:)/.test(l)) : []
       const loc = c?.location?.trim()
@@ -230,6 +244,27 @@
         }
         applyChanges(store.game, c)
         summary.push(...linkNotes(store.game, vault))
+        // Factions: the DM's names linked to the faction notes.
+        for (const [name, f] of Object.entries(store.game.factions ?? {})) {
+          if (f.path) continue
+          const ref = findFaction(factions, name)
+          if (ref) Object.assign(f, { path: ref.path, ...(ref.heading ? { heading: ref.heading } : {}) })
+        }
+        // Clues found: ticked in the solo note right away.
+        if (c.clues?.length && solo) {
+          const r = markClues(soloText, c.clues.filter((x) => typeof x === 'string'))
+          if (r.marked.length) {
+            await vault.save(solo.path, r.text)
+            soloText = r.text
+          }
+        }
+        store.changed()
+        await store.flush()
+      }
+      // XP for foes defeated this turn (from their statblocks).
+      const won = awardXp(store.game, vault)
+      if (won.xp) {
+        summary.push(`XP +${won.xp} (${won.names.join(', ')})`)
         store.changed()
         await store.flush()
       }
@@ -265,12 +300,39 @@
       await store.flush()
       await vault.save(STORY_PATH, undo.story)
       await vault.save(JOURNAL_PATH, undo.journal)
+      if (solo && undo.solo && undo.solo !== soloText) {
+        await vault.save(solo.path, undo.solo)
+        soloText = undo.solo
+      }
       story = undo.story
       journal = undo.journal
       undo = null
     } finally {
       busy = false
     }
+  }
+
+  /** Undo the last reply and ask the DM again for the same move, optionally with a wish ("по-кратко"). */
+  let regenNote = $state('')
+  let regenOpen = $state(false)
+  async function regenerate() {
+    if (!undo || busy) return
+    const player = undo.player
+    await undoLast()
+    action = player + (regenNote.trim() ? `\n\n(Бележка към ДМ-а за този отговор: ${regenNote.trim()})` : '')
+    regenNote = ''
+    regenOpen = false
+    await sendToDm()
+  }
+
+  /** Editing the text of a turn in the story. */
+  let editing = $state<{ n: number; dm: string } | null>(null)
+  async function saveEdit() {
+    if (!editing) return
+    const next = replaceTurn(await read(STORY_PATH), editing.n, { dm: editing.dm })
+    await vault.save(STORY_PATH, next)
+    story = next
+    editing = null
   }
 
   function pick(opt: string, i: number) {
@@ -460,7 +522,7 @@
     if (!g || !tables) return
     untrack(() => {
       if (!region) region = regionFor(tables!, g.location)?.name ?? ''
-      season = seasonOfMonth(`${g.scene} ${g.location}`) ?? season
+      season = g.date ? seasonOf(g.date) : seasonOfMonth(`${g.scene} ${g.location}`) ?? season
       dest = g.travel?.dest ?? ''
     })
   })
@@ -487,7 +549,7 @@
     const fed = food && food.qty > 0
     if (food) changeItems(g, food.name, -1)
     const lines = [
-      `(Пътуване${t.dest ? ' към ' + t.dest : ''}, ден ${t.day}${reg ? `, ${reg.name}` : ''}, ${season}.`,
+      `(Пътуване${t.dest ? ' към ' + t.dest : ''}, ден ${t.day}${g.date ? ` (${dateText(addDays(g.date, 0))})` : ''}${reg ? `, ${reg.name}` : ''}, ${season}.`,
       d.weather ? `Време: ${d.weather}` : '',
       fed ? `${g.hero.name} изяжда една дажба (остават ${food!.qty}).` : `Няма дажби: ${g.hero.name} гладува днес.`,
       d.day.hit ? `Среща през деня (d20 = ${d.day.check}): ${d.day.text}` : `През деня без среща (d20 = ${d.day.check}).`,
@@ -496,6 +558,7 @@
     ]
     addLog(g, `Пътуване, ден ${t.day}`)
     t.day += 1
+    if (g.date) g.date = addDays(g.date, 1)
     store.changed()
     action = lines.filter(Boolean).join(' ')
   }
@@ -542,6 +605,107 @@
     await store.flush()
     sessionMsg = 'Играта е върната към копието: ' + path.slice(BACKUP_DIR.length)
   }
+
+  // ---------- Spell templates on the map ----------
+  let mapTool = $state<'move' | 'area'>('move')
+  let tpl = $state<{ shape: AreaShape; size: number; label: string; self: boolean } | null>(null)
+  function startTemplate(name: string, notePath: string | undefined) {
+    const body = notePath ? vault.notes.get(notePath)?.body ?? '' : ''
+    const a = spellArea(body)
+    if (!a) {
+      err = `В бележката на ${name} няма зона (кълбо, конус, куб, линия).`
+      return
+    }
+    tpl = { ...a, label: name, self: /\*\*Range:\*\*\s*Self/i.test(body) }
+    mapTool = 'area'
+    showMap = true
+  }
+  function placed(a: Area) {
+    if (!store) return
+    const g = store.game
+    const ft = g.battle.map ? g.calib[g.battle.map]?.ft ?? 5 : 5
+    const hit = tokensInArea(a, g.battle.tokens.filter((t) => t.hp > 0 && !(tpl?.self && t.kind === 'pc')), ft)
+    addToAction(`(Шаблон ${tpl?.label ?? ''}: ${hit.length ? 'засегнати ' + hit.map((t) => t.name).join(', ') : 'никой не е вътре'}.)`)
+    tpl = null
+    mapTool = 'move'
+  }
+
+  // ---------- Fog revealed around the hero ----------
+  const heroPos = $derived.by(() => {
+    const t = store?.game.battle.tokens.find((k) => k.kind === 'pc')
+    return t ? `${t.x},${t.y},${store!.game.battle.map}` : ''
+  })
+  $effect(() => {
+    if (!heroPos || !store?.game.fogAuto) return
+    untrack(() => {
+      const g = store!.game
+      const t = g.battle.tokens.find((k) => k.kind === 'pc')!
+      if (!fogOf(g, g.battle.map).on) return
+      const ft = g.battle.map ? g.calib[g.battle.map]?.ft ?? 5 : 5
+      const r = Math.max(1, Math.round(g.fogAuto! / ft))
+      fogRect(g, g.battle.map, 'r', t.x - r, t.y - r, t.x + t.size - 1 + r, t.y + t.size - 1 + r)
+      store!.changed()
+    })
+  })
+  function setFogAuto(v: number) {
+    if (!store) return
+    if (v > 0) store.game.fogAuto = v
+    else delete store.game.fogAuto
+    store.changed()
+  }
+
+  // ---------- Calendar, clues, factions ----------
+  const factions = $derived(factionList(vault))
+  const clues = $derived(parseClues(soloText))
+  function setDate(month: number, day: number, year: number) {
+    if (!store) return
+    store.game.date = { year: Math.round(year) || 576, doy: toDoy(month, day) }
+    store.changed()
+  }
+  let facQ = $state('')
+  const facHits = $derived(facQ.trim().length > 1 ? factions.filter((f) => f.name.toLowerCase().includes(facQ.trim().toLowerCase()) && !store?.game.factions?.[f.name]).slice(0, 6) : [])
+  function addFaction(f: { name: string; path: string; heading?: string }) {
+    if (!store) return
+    ;(store.game.factions ??= {})[f.name] = { rep: 0, path: f.path, ...(f.heading ? { heading: f.heading } : {}) }
+    facQ = ''
+    store.changed()
+  }
+  function facRep(name: string, d: number) {
+    const f = store?.game.factions?.[name]
+    if (!f) return
+    f.rep = Math.max(-3, Math.min(3, f.rep + d))
+    store!.changed()
+  }
+  function dropFaction(name: string) {
+    if (!store?.game.factions) return
+    delete store.game.factions[name]
+    store.changed()
+  }
+
+  // ---------- Portraits of companions (from their notes) ----------
+  $effect(() => {
+    const g = store?.game
+    if (!g) return
+    const sig = g.party.map((m) => m.id + (m.note ?? '') + (m.img ?? '')).join('|')
+    if (!sig) return
+    untrack(() => {
+      let changed = false
+      for (const m of g.party) {
+        const img = m.img ?? portraitOf(vault, m.note)
+        if (!img) continue
+        if (!m.img) {
+          m.img = img
+          changed = true
+        }
+        const t = g.battle.tokens.find((k) => k.id === m.id)
+        if (t && t.img !== img) {
+          t.img = img
+          changed = true
+        }
+      }
+      if (changed) store!.changed()
+    })
+  })
 
   // ---------- Right column ----------
   type Tab = 'journal' | 'party' | 'sheet' | 'combat' | 'more'
@@ -603,7 +767,7 @@
             {#each g.party as m (m.id)}
               {@const pct = Math.max(0, Math.min(1, m.hp / Math.max(1, m.maxHp)))}
               <button class="pm" class:out={m.hp <= 0} onclick={() => { tab = 'party'; centerOn(m.id) }} title="{m.name}{m.role ? ', ' + m.role : ''}: {m.hp}/{m.maxHp} HP{m.cond ? ', ' + m.cond : ''}">
-                <span class="pav">{m.name.slice(0, 2)}</span>
+                <span class="pav"><Avatar img={m.img} text={m.name} size={26} /></span>
                 <span class="pn">{m.name.split(' ')[0]}</span>
                 <span class="ph"><i style="width:{pct * 100}%;background:{pct > 0.5 ? '#4fb07c' : pct > 0.25 ? '#e0b040' : '#d94a3d'}"></i></span>
               </button>
@@ -632,7 +796,15 @@
         {#each visible as t (t.n)}
           {#if t.scene}<div class="banner"><span>Сцената е заредена</span><h2>{t.scene}</h2><i></i></div>{/if}
           <div class="you"><span class="who">{t.actor || h?.name}</span>{t.player}</div>
-          <div class="dm"><span class="who">Разказвач</span><div class="prose">{@html html(t.dm)}</div></div>
+          {#if editing?.n === t.n}
+            <div class="dm edit">
+              <span class="who">Разказвач · редакция</span>
+              <textarea rows="10" bind:value={editing.dm} aria-label="Текстът на хода"></textarea>
+              <div class="row"><button class="btn primary" onclick={saveEdit}>Запази</button><button class="btn" onclick={() => (editing = null)}>Откажи</button><span class="muted small">Сменя само текста в разказа. Масата не се пипа.</span></div>
+            </div>
+          {:else}
+            <div class="dm"><span class="who">Разказвач</span><button class="ed" onclick={() => (editing = { n: t.n, dm: t.dm })} title="Поправи текста" aria-label="Поправи текста на хода">✎</button><div class="prose">{@html html(t.dm)}</div></div>
+          {/if}
           {#if t.events.length}
             <ul class="events">{#each t.events as e, i (i)}<li><span aria-hidden="true">✦</span> {e}</li>{/each}</ul>
           {/if}
@@ -672,7 +844,17 @@
             {#each options as o, i (i)}<button onclick={() => pick(o, i)}><b>{i + 1}</b> {o}</button>{/each}
           </div>
         {/if}
-        {#if undo && !streaming}<p class="undo"><button class="link" onclick={undoLast} disabled={busy}>Отмени последния ход</button> (връща масата, разказа и хрониката)</p>{/if}
+        {#if undo && !streaming}
+          <p class="undo">
+            {#if direct}<button class="link" onclick={() => (regenOpen = !regenOpen)} disabled={busy}>Друг отговор</button> · {/if}<button class="link" onclick={undoLast} disabled={busy}>Отмени последния ход</button> (връща масата, разказа и хрониката)
+          </p>
+          {#if regenOpen}
+            <div class="regen">
+              <input bind:value={regenNote} placeholder="по желание: по-кратко, повече диалог, без бой…" aria-label="Какво да е различно" onkeydown={(e) => e.key === 'Enter' && regenerate()} />
+              <button class="btn primary" onclick={regenerate} disabled={busy}>Нов отговор</button>
+            </div>
+          {/if}
+        {/if}
       </div>
 
       <div class="composer">
@@ -752,7 +934,8 @@
         {/if}
       </div>
       <div class="map" class:hidden={!showMap}>
-        <BattleMap bind:this={mapRef} {store} tool="move" bind:selected areaShape="circle" areaSize={20} />
+        {#if tpl}<div class="tplbar">Шаблон: <b>{tpl.label}</b>, {tpl.size} фута. Щракни в центъра (при конус и линия в началото) и влачи в посоката. <button class="link" onclick={() => { tpl = null; mapTool = 'move' }}>Откажи</button></div>{/if}
+        <BattleMap bind:this={mapRef} {store} tool={mapTool} bind:selected areaShape={tpl?.shape ?? 'circle'} areaSize={tpl?.size ?? 20} areaLabel={tpl?.label ?? ''} onarea={placed} />
       </div>
 
       <div class="tabs" role="tablist">
@@ -778,6 +961,48 @@
             <form onsubmit={addQuest}><input class="search" bind:value={newQuest} placeholder="+ нов куест" aria-label="Нов куест" /></form>
           </section>
           <section>
+            <h3>Дата</h3>
+            {#if g.date}
+              {@const mo = moons(g.date)}
+              {@const md = monthOf(g.date.doy)}
+              <p class="small"><b>{dateText(g.date)}</b> · {seasonOf(g.date)}<br />Луна: {mo.luna} · Селене: {mo.celene}</p>
+              <div class="tv">
+                <select aria-label="Месец" value={md.i} onchange={(e) => setDate(+e.currentTarget.value, md.day, g.date!.year)}>{#each GH_MONTHS as m, i (m.name)}<option value={i}>{m.name}</option>{/each}</select>
+                <span class="dd"><input type="number" min="1" max={GH_MONTHS[md.i].days} value={md.day} aria-label="Ден" onchange={(e) => setDate(md.i, +e.currentTarget.value, g.date!.year)} /><input type="number" value={g.date.year} aria-label="Година" onchange={(e) => setDate(md.i, md.day, +e.currentTarget.value)} /></span>
+              </div>
+            {:else}
+              <p class="muted small">Няма дата. <button class="link" onclick={() => setDate(5, 1, 576)}>Започни от 1 Planting 576 CY</button>, или ДМ-ът ще я сложи.</p>
+            {/if}
+          </section>
+          <section>
+            <h3>Улики</h3>
+            {#if clues.length}
+              <ul class="quests">{#each clues.filter((c) => c.done) as c, i (i)}<li class="done"><span aria-hidden="true">✦</span> {c.text}</li>{:else}<li class="muted small">Още нищо открито.</li>{/each}</ul>
+              <p class="muted small">Открити {clues.filter((c) => c.done).length} от {clues.length}. Неоткритите не се показват, за да не ги видиш преди време.</p>
+            {:else}
+              <p class="muted small">В соло дневника няма раздел „Тайни и улики“.</p>
+            {/if}
+          </section>
+          <section>
+            <h3>Репутация</h3>
+            <ul class="fac">
+              {#each Object.entries(g.factions ?? {}) as [name, f] (name)}
+                <li title={f.why ?? ''}>
+                  {#if f.path}<a href={noteHref(f.path, f.heading)}>{name}</a>{:else}<span>{name}</span>{/if}
+                  <span class="rep" class:bad={f.rep < 0} class:good={f.rep > 0}>{f.rep > 0 ? '+' : ''}{f.rep}</span>
+                  <button class="mini" onclick={() => facRep(name, -1)} aria-label="По-лоша репутация">−</button>
+                  <button class="mini" onclick={() => facRep(name, 1)} aria-label="По-добра репутация">+</button>
+                  <button class="mini" onclick={() => dropFaction(name)} aria-label="Махни {name}">✕</button>
+                  {#if f.why}<p class="why">{f.why}</p>{/if}
+                </li>
+              {:else}
+                <li class="muted small">Още никоя фракция не те познава.</li>
+              {/each}
+            </ul>
+            <input class="search" bind:value={facQ} placeholder="+ фракция: Гилдия на крадците…" aria-label="Нова фракция" />
+            {#each facHits as f (f.name)}<button class="hit" onclick={() => addFaction(f)}>{f.name}</button>{/each}
+          </section>
+          <section>
             <h3>Хроника</h3>
             {#if journal.trim()}<pre class="journal">{journalTail(journal, 3, 900).replace(/^### /gm, '— ').replace(/\*\*/g, '')}</pre>{:else}<p class="muted small">Празна.</p>{/if}
             <a class="small" href={noteHref(JOURNAL_PATH)}>Цялата хроника</a>
@@ -786,10 +1011,24 @@
           <HeroPanel {store} onimport={() => (importing = true)} onevent={addToAction} />
           <PartyPanel {store} oncenter={centerOn} />
         {:else if tab === 'sheet'}
-          <SheetPanel {store} onroll={rollSheet} onuse={(t) => addToAction(t)} onnote={(p) => { if (!manual.includes(p)) manual = [...manual, p] }} />
+          <SheetPanel {store} onroll={rollSheet} onuse={(t) => addToAction(t)} onnote={(p) => { if (!manual.includes(p)) manual = [...manual, p] }} ontemplate={startTemplate} />
         {:else if tab === 'combat'}
+          {#if diff}
+            <div class="diff d-{diff.label}" title="Бюджет за {diff.members}: ниска {diff.low}, умерена {diff.moderate}, висока {diff.high} XP">
+              {#if diff.xp}Трудност: <b>{diff.label}</b> · враговете {diff.xp} XP · висока = {diff.high}{:else}Трудност: неизвестна (враговете нямат статблок) · висока = {diff.high} XP{/if}
+            </div>
+          {/if}
           <InitiativePanel {store} oncenter={centerOn} />
           <TokenList {store} bind:selected oncenter={(t) => centerOn(t.id)} spawnCell={() => mapRef?.visibleCenterCell() ?? [0, 0]} />
+          <section>
+            <h3>Мъгла около героя</h3>
+            <label class="small">Разкривай около {h?.name} на
+              <select value={g.fogAuto ?? 0} onchange={(e) => setFogAuto(+e.currentTarget.value)}>
+                <option value={0}>изключено</option><option value={15}>15 фута</option><option value={30}>30 фута</option><option value={60}>60 фута (тъмно зрение)</option><option value={120}>120 фута</option>
+              </select>
+            </label>
+            <p class="muted small">Работи, когато мъглата на картата е включена (⚙ Пълна маса → Мъгла).</p>
+          </section>
         {:else}
           <section>
             <h3>Сцена</h3>
@@ -896,6 +1135,28 @@
   .hero b { color: #8fd6a8; }
   .hero b.low { color: #f0806a; }
   .more { align-self: center; width: auto; }
+  .dm { position: relative; }
+  .ed { position: absolute; top: 8px; right: 10px; background: none; border: 0; color: var(--ink-3); opacity: 0; cursor: pointer; font-size: 15px; }
+  .dm:hover .ed, .ed:focus { opacity: 1; }
+  .dm.edit textarea { width: 100%; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: 15px/1.5 var(--sans); margin: 6px 0; }
+  .regen { display: flex; gap: 6px; }
+  .regen input { flex: 1; min-height: 36px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; color: var(--ink); }
+  .tplbar { position: absolute; z-index: 5; left: 8px; right: 8px; top: 8px; background: #181c30ee; border: 1px solid #4a5aa0; border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+  .diff { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); font-size: 13px; margin-bottom: 8px; }
+  .diff.d-умерена { border-color: #8a7a30; }
+  .diff.d-висока { border-color: #b0602a; background: #2a1a10; }
+  .diff.d-смъртоносна { border-color: #c0392b; background: #2a1010; }
+  .dd { display: flex; gap: 4px; }
+  .dd input { width: 50%; }
+  .fac { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 4px; }
+  .fac li { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 14px; }
+  .fac li > a, .fac li > span:first-child { flex: 1; min-width: 0; }
+  .fac .why { width: 100%; margin: 0; font-size: 12px; color: var(--ink-3); font-style: italic; }
+  .rep { font-weight: 700; min-width: 22px; text-align: center; }
+  .rep.bad { color: #f0a08a; }
+  .rep.good { color: #8fd6a8; }
+  .mini { min-width: 24px; height: 24px; border-radius: 6px; background: var(--bg-3); border: 1px solid var(--line); color: var(--ink); font-size: 13px; }
+  .hit { display: block; width: 100%; text-align: left; background: var(--bg-3); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; margin-top: 3px; font-size: 13px; }
   .recap, .rule { border: 1px solid #3c4a6a; background: #141a26; border-radius: 12px; padding: 10px 14px; display: grid; gap: 4px; font-size: 14px; }
   .rule { border-color: #4a5aa0; }
   .rule .prose { color: var(--ink); font: 15px/1.55 var(--sans); }
@@ -916,7 +1177,7 @@
   .partybar .lbl { font: 700 11px var(--sans); color: var(--ink-3); letter-spacing: .08em; text-transform: uppercase; margin-right: 2px; }
   .pm { display: grid; grid-template-columns: auto auto; grid-template-rows: auto auto; column-gap: 6px; align-items: center; background: var(--bg-2); border: 1px solid #2f5a42; border-radius: 999px; padding: 3px 10px 3px 3px; }
   .pm.out { opacity: .5; }
-  .pav { grid-row: 1 / 3; width: 26px; height: 26px; border-radius: 50%; background: #3c8a5f; color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+  .pav { grid-row: 1 / 3; display: grid; }
   .pn { font-size: 13px; font-weight: 600; }
   .ph { width: 54px; height: 4px; background: #2b1d1d; border-radius: 2px; overflow: hidden; }
   .ph i { display: block; height: 100%; }
@@ -987,7 +1248,7 @@
   .chip.cur { border-color: #fff; box-shadow: 0 0 0 3px var(--ember); }
   .chip.out { filter: grayscale(1) brightness(.6); }
   .chip .ini { position: absolute; top: -6px; right: -8px; background: #111; border: 1px solid var(--gold); color: var(--gold); border-radius: 9px; font-size: 10px; padding: 0 4px; }
-  .map { min-height: 0; border-bottom: 1px solid var(--line); }
+  .map { min-height: 0; border-bottom: 1px solid var(--line); position: relative; }
   .tabs { display: flex; border-bottom: 1px solid var(--line); }
   .tabs button { flex: 1; min-height: 40px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--ink-2); font-weight: 600; }
   .tabs button.on { color: var(--gold); border-bottom-color: var(--gold); }

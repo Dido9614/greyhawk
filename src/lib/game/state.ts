@@ -118,6 +118,10 @@ export interface Token {
   stat?: string
   /** Searched for loot already. */
   looted?: boolean
+  /** XP for defeating it was given already. */
+  xpDone?: boolean
+  /** Portrait image in the vault. */
+  img?: string
 }
 
 export interface Area {
@@ -169,6 +173,8 @@ export interface Companion {
   /** How the companion feels about the hero: −3 (hostile) … +3 (devoted). */
   bond?: number
   bondNote?: string
+  /** Portrait image in the vault. */
+  img?: string
 }
 
 export interface Quest {
@@ -207,6 +213,19 @@ export interface GameState {
   log: LogEntry[]
   travel?: Travel
   downtime?: Downtime
+  /** In-game date on the Greyhawk calendar. */
+  date?: { year: number; doy: number }
+  /** Reputation with factions (−3…+3), by faction name. */
+  factions?: Record<string, Faction>
+  /** Reveal the fog around the hero automatically, radius in feet (0 = off). */
+  fogAuto?: number
+}
+
+export interface Faction {
+  rep: number
+  why?: string
+  path?: string
+  heading?: string
 }
 
 /** Downtime by the vault's rules: Marks of Prestige (never spent, a threshold), free days, the current training. */
@@ -306,6 +325,7 @@ export function parseGame(text: string): GameState {
             ...(typeof c.stat === 'string' && c.stat ? { stat: c.stat } : {}),
             ...(typeof c.bond === 'number' ? { bond: Math.max(-3, Math.min(3, Math.round(c.bond))) } : {}),
             ...(typeof c.bondNote === 'string' && c.bondNote ? { bondNote: c.bondNote } : {}),
+            ...(typeof c.img === 'string' && c.img ? { img: c.img } : {}),
           }))
       : [],
     hero: {
@@ -361,6 +381,8 @@ export function parseGame(text: string): GameState {
             ...(typeof t?.init === 'number' ? { init: t.init } : {}),
             ...(typeof t?.stat === 'string' && t.stat ? { stat: t.stat } : {}),
             ...(t?.looted === true ? { looted: true } : {}),
+            ...(t?.xpDone === true ? { xpDone: true } : {}),
+            ...(typeof t?.img === 'string' && t.img ? { img: t.img } : {}),
           }))
         : [],
       areas: Array.isArray(b.areas)
@@ -395,6 +417,19 @@ export function parseGame(text: string): GameState {
     ),
     recentMaps: Array.isArray(raw.recentMaps) ? raw.recentMaps.filter((x): x is string => typeof x === 'string').slice(0, 12) : [],
     log: Array.isArray(raw.log) ? raw.log.slice(-LOG_LIMIT).map((e) => ({ t: str(e?.t), text: str(e?.text) })) : [],
+    ...(raw.date && typeof raw.date === 'object' && typeof (raw.date as { doy?: unknown }).doy === 'number'
+      ? { date: { year: Math.round(num((raw.date as { year?: number }).year, 576)), doy: Math.max(1, Math.min(364, Math.round((raw.date as { doy: number }).doy))) } }
+      : {}),
+    ...(raw.factions && typeof raw.factions === 'object'
+      ? {
+          factions: Object.fromEntries(
+            Object.entries(raw.factions as Record<string, Partial<Faction>>)
+              .filter(([k, v]) => k && v && typeof v === 'object')
+              .map(([k, v]) => [k, { rep: Math.max(-3, Math.min(3, Math.round(num(v.rep, 0)))), ...(typeof v.why === 'string' && v.why ? { why: v.why } : {}), ...(typeof v.path === 'string' ? { path: v.path } : {}), ...(typeof v.heading === 'string' ? { heading: v.heading } : {}) }]),
+          ),
+        }
+      : {}),
+    ...(typeof raw.fogAuto === 'number' && raw.fogAuto > 0 ? { fogAuto: raw.fogAuto } : {}),
     ...(raw.downtime && typeof raw.downtime === 'object' ? { downtime: parseDowntime(raw.downtime as Partial<Downtime>) } : {}),
     ...(raw.travel && typeof raw.travel === 'object'
       ? { travel: { on: (raw.travel as Travel).on === true, day: Math.max(1, num((raw.travel as Travel).day, 1)), dest: str((raw.travel as Travel).dest), ...(typeof (raw.travel as Travel).table === 'string' ? { table: (raw.travel as Travel).table } : {}) } }

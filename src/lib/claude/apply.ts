@@ -1,3 +1,4 @@
+import { addDays, dateText, parseGhDate } from '../game/extras'
 import { addCompanion, addLog, parseDowntime, changeItems, changeMoney, clearDeathIfUp, COINS, concentrationCheck, d20, ensurePartyTokens, moneyText, newTokenId, removeCompanion, setCompanionHp, setMap, type Companion, type GameState, type Money, type Quest, type RollRequest, type Token, type TokenKind } from '../game/state'
 
 export interface Changes {
@@ -17,6 +18,11 @@ export interface Changes {
   map?: string
   hero?: { hp?: number; tempHp?: number; conditions?: string[]; resources?: Record<string, number>; concentration?: string | null; death?: { s?: number; f?: number } }
   travel?: { on?: boolean; day?: number; dest?: string }
+  /** Time passing ("days") or a date to set ("4 Growfest 576"). */
+  time?: { days?: number; date?: string }
+  /** Clues from "Тайни и улики" the hero just found (a few words of each). */
+  clues?: string[]
+  factions?: Record<string, { rep?: number; why?: string }>
   downtime?: { mop?: number; days?: number; training?: { name: string; done?: number; total?: number } | null }
   tokens?: Record<string, Partial<Pick<Token, 'x' | 'y' | 'hp' | 'maxHp' | 'cond' | 'hidden' | 'name' | 'speed'>>>
   add?: Partial<Token>[]
@@ -146,6 +152,14 @@ export function describe(game: GameState, c: Changes): string[] {
     if (parts.length) out.push('Пари: ' + parts.join(', '))
   }
   if (c.hero?.concentration) out.push(`Концентрация: ${c.hero.concentration}`)
+  if (c.time?.date && parseGhDate(c.time.date)) out.push('Дата: ' + dateText(parseGhDate(c.time.date, game.date?.year)!))
+  else if (isNum(c.time?.days) && c.time!.days! > 0) out.push(`Минават ${c.time!.days} ${c.time!.days === 1 ? 'ден' : 'дни'}`)
+  for (const cl of c.clues ?? []) if (typeof cl === 'string' && cl.trim()) out.push('Улика: ' + cl.trim())
+  for (const [name, f] of Object.entries(c.factions ?? {})) {
+    if (!f || !isNum(f.rep)) continue
+    const old = game.factions?.[name]?.rep ?? 0
+    if (f.rep !== old) out.push(`${name}: репутация ${old > 0 ? '+' + old : old} → ${f.rep > 0 ? '+' + f.rep : f.rep}${f.why ? ` (${f.why})` : ''}`)
+  }
   if (c.downtime?.mop !== undefined && c.downtime.mop !== (game.downtime?.mop ?? 0)) out.push(`MoP: ${game.downtime?.mop ?? 0} → ${c.downtime.mop}`)
   if (c.downtime?.training?.name) out.push(`Обучение: ${c.downtime.training.name} ${c.downtime.training.done ?? 0}/${c.downtime.training.total ?? '?'} дни`)
   if (c.travel?.on === false && game.travel?.on) out.push('Пътуването свърши')
@@ -204,6 +218,20 @@ export function applyChanges(game: GameState, c: Changes) {
     const lost = hpBefore - (h.hp + h.tempHp)
     // The DM hurt a concentrating hero and asked for nothing else: the site asks for the save.
     if (lost > 0 && !(c.roll && typeof c.roll.formula === 'string')) concentrationCheck(game, lost)
+  }
+  if (c.time && typeof c.time === 'object') {
+    const set = typeof c.time.date === 'string' ? parseGhDate(c.time.date, game.date?.year) : null
+    if (set) game.date = set
+    else if (isNum(c.time.days) && c.time.days > 0) game.date = addDays(game.date ?? { year: 576, doy: 1 }, Math.round(c.time.days))
+    if (game.date && (set || isNum(c.time.days))) addLog(game, 'Дата: ' + dateText(game.date))
+  }
+  for (const [name, f] of Object.entries(c.factions ?? {})) {
+    if (!f || typeof f !== 'object' || !name.trim()) continue
+    const all = (game.factions ??= {})
+    const cur = all[name] ?? { rep: 0 }
+    const rep = isNum(f.rep) ? Math.max(-3, Math.min(3, Math.round(f.rep))) : cur.rep
+    if (rep !== cur.rep) addLog(game, `${name}: репутация ${cur.rep > 0 ? '+' + cur.rep : cur.rep} → ${rep > 0 ? '+' + rep : rep}${f.why ? ` (${f.why})` : ''}`)
+    all[name] = { ...cur, rep, ...(typeof f.why === 'string' && f.why ? { why: f.why.slice(0, 200) } : {}) }
   }
   if (c.downtime && typeof c.downtime === 'object') {
     const before = game.downtime

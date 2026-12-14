@@ -128,7 +128,7 @@ const SAVE_BG: Record<string, string> = { strength: 'СИЛ', dexterity: 'ЛОВ
 export function spellInfo(vault: Vault, path: string, heroLevel = 1): SpellInfo | null {
   const n = vault.notes.get(path)
   if (!n) return null
-  const b = n.body
+  const b = n.body.replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, (_m, t: string) => t.split('/').pop()!)
   const save = /(Strength|Dexterity|Constitution|Intelligence|Wisdom|Charisma) saving throw/i.exec(b)
   const dmg = /(\d+d\d+(?:\s*\+\s*\d+)?)\s+(\w+)\s+damage/i.exec(b)
   const heal = /regains?\s+(?:a number of )?(?:Hit Points equal to\s+)?(\d+d\d+)/i.exec(b)

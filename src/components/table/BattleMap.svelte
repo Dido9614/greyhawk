@@ -8,7 +8,17 @@
   import { feet, fogOf, fogRect, moveToken, type Area, type AreaShape, type Calibration, type Token } from '../../lib/game/state'
   import type { GameStore } from '../../lib/game/store.svelte'
 
-  let { store, tool, selected = $bindable(), areaShape, areaSize, fogMode = 'r', peek = false }: { store: GameStore; tool: Tool; selected: string | null; areaShape: AreaShape; areaSize: number; fogMode?: 'r' | 'h'; peek?: boolean } = $props()
+  let { store, tool, selected = $bindable(), areaShape, areaSize, areaLabel = '', onarea, fogMode = 'r', peek = false }: { store: GameStore; tool: Tool; selected: string | null; areaShape: AreaShape; areaSize: number; areaLabel?: string; onarea?: (a: Area) => void; fogMode?: 'r' | 'h'; peek?: boolean } = $props()
+
+  // Portraits of tokens (images in the vault).
+  let portraits = $state<Record<string, string>>({})
+  $effect(() => {
+    const want = [...new Set(store.game.battle.tokens.map((t) => t.img).filter((x): x is string => !!x))]
+    for (const p of want) {
+      if (portraits[p] || !app.vault) continue
+      app.vault.blobUrl(p).then((u) => (portraits = { ...portraits, [p]: u })).catch(() => {})
+    }
+  })
 
   const COLORS: Record<string, string> = { pc: '#4f9cf0', foe: '#d94a3d', ally: '#4fb07c', npc: '#c9a24a' }
   const BLANK = { w: 2100, h: 1400 }
@@ -198,10 +208,11 @@
         cx: (o[0] - cal.ox) / cal.grid,
         cy: (o[1] - cal.oy) / cal.grid,
         angle: Math.round((Math.atan2(p[1] - o[1], p[0] - o[0]) * 180) / Math.PI),
-        label: '',
+        label: areaLabel,
       }
       store.game.battle.areas.push(a)
       store.changed()
+      onarea?.(a)
     }
     tip = null
   }
@@ -305,13 +316,14 @@
         role="button"
         tabindex="0"
         aria-label="{t.name}, {t.hp} от {t.maxHp} HP"
-        style="left:{px}px;top:{py}px;width:{sz}px;height:{sz}px;background:{t.color ?? COLORS[t.kind]};font-size:{Math.max(10, sz * 0.32)}px"
+        class:pic={!!(t.img && portraits[t.img])}
+        style="left:{px}px;top:{py}px;width:{sz}px;height:{sz}px;background:{t.img && portraits[t.img] ? `center / cover no-repeat url('${portraits[t.img]}'), ` : ''}{t.color ?? COLORS[t.kind]};font-size:{Math.max(10, sz * 0.32)}px;{t.img && portraits[t.img] ? `outline:${Math.max(2, sz * 0.06)}px solid ${t.color ?? COLORS[t.kind]};outline-offset:-1px` : ''}"
         onpointerdown={(e) => tokenDown(e, t)}
         onpointermove={(e) => tokenMove(e, t)}
         onpointerup={() => tokenUp(t)}
         onkeydown={(e) => tokenKey(e, t)}
       >
-        {t.name.trim().slice(0, 2)}
+        {#if !(t.img && portraits[t.img])}{t.name.trim().slice(0, 2)}{/if}
         {#if typeof t.init === 'number'}<span class="ini">{t.init}</span>{/if}
         <span class="hp"><i style="width:{Math.max(0, Math.min(1, t.hp / Math.max(1, t.maxHp))) * 100}%;background:{t.hp / t.maxHp > 0.5 ? '#4fb07c' : t.hp / t.maxHp > 0.25 ? '#e0b040' : '#d94a3d'}"></i></span>
         <span class="nm" style="font-size:{Math.max(10, cal.grid * 0.2)}px">{t.name}</span>
