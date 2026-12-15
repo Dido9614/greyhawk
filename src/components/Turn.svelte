@@ -242,7 +242,9 @@
             delete c.map
           }
         }
+        const mapBefore = store.game.battle.map
         applyChanges(store.game, c)
+        if (store.game.battle.map !== mapBefore) manualMap = true
         summary.push(...linkNotes(store.game, vault))
         // Factions: the DM's names linked to the faction notes.
         for (const [name, f] of Object.entries(store.game.factions ?? {})) {
@@ -618,7 +620,7 @@
     }
     tpl = { ...a, label: name, self: /\*\*Range:\*\*\s*Self/i.test(body) }
     mapTool = 'area'
-    showMap = true
+    drawer = false
   }
   function placed(a: Area) {
     if (!store) return
@@ -713,8 +715,38 @@
   let mapRef: BattleMap | undefined = $state()
   let selected = $state<string | null>(null)
   let importing = $state(false)
-  let showMap = $state(true)
   const order = $derived(store ? initiativeOrder(store.game) : [])
+  /**
+   * The map shows itself when it is needed: a fight (initiative or visible living foes), a spell template,
+   * a new map from the DM. The button overrides that until the need changes.
+   */
+  const needMap = $derived(
+    !!tpl || order.length > 0 || !!store?.game.battle.tokens.some((t) => t.kind === 'foe' && t.hp > 0 && !t.hidden),
+  )
+  let manualMap = $state<boolean | null>(null)
+  $effect(() => {
+    needMap
+    untrack(() => (manualMap = null))
+  })
+  const showMap = $derived(manualMap ?? needMap)
+  // A big map takes the whole width: the navigation menu folds away (☰ opens it).
+  $effect(() => {
+    app.focus = showMap
+    return () => (app.focus = false)
+  })
+  /** With the map open, the panels slide over its right side. */
+  let drawer = $state(false)
+  function openTab(k: Tab) {
+    if (showMap && tab === k && drawer) drawer = false
+    else {
+      tab = k
+      drawer = true
+    }
+  }
+  $effect(() => {
+    if (!showMap) return
+    untrack(() => setTimeout(() => mapRef?.fitView(), 60))
+  })
   function centerOn(id: string) {
     const t = store?.game.battle.tokens.find((k) => k.id === id)
     if (t) mapRef?.centerOn(t)
@@ -753,11 +785,12 @@
   <p class="center">Още няма запис на игра. <a href="#/table">Започни от масата</a>.</p>
 {:else}
   {@const g = store.game}
-  <div class="play">
+  <div class="play" class:withmap={showMap}>
     <!-- ===== Left: the story ===== -->
     <div class="main">
       <div class="feed" bind:this={feed}>
         <div class="topbar">
+          {#if showMap}<button class="menubtn" onclick={() => (app.menuOpen = !app.menuOpen)} aria-label="Меню" title="Меню">☰</button>{/if}
           <span class="where">{g.location || 'Соло игра'}</span>
           {#if h}<span class="hero">{h.name} · <b class:low={h.hp / h.maxHp <= 0.25}>{h.hp}/{h.maxHp} HP</b>{h.tempHp ? ` +${h.tempHp}` : ''} · AC {h.ac}{typeof h.xp === 'number' ? ` · ${h.xp} XP` : ''}</span>{/if}
         </div>
@@ -766,7 +799,7 @@
             <span class="lbl">Група</span>
             {#each g.party as m (m.id)}
               {@const pct = Math.max(0, Math.min(1, m.hp / Math.max(1, m.maxHp)))}
-              <button class="pm" class:out={m.hp <= 0} onclick={() => { tab = 'party'; centerOn(m.id) }} title="{m.name}{m.role ? ', ' + m.role : ''}: {m.hp}/{m.maxHp} HP{m.cond ? ', ' + m.cond : ''}">
+              <button class="pm" class:out={m.hp <= 0} onclick={() => { tab = 'party'; drawer = true; centerOn(m.id) }} title="{m.name}{m.role ? ', ' + m.role : ''}: {m.hp}/{m.maxHp} HP{m.cond ? ', ' + m.cond : ''}">
                 <span class="pav"><Avatar img={m.img} text={m.name} size={26} /></span>
                 <span class="pn">{m.name.split(' ')[0]}</span>
                 <span class="ph"><i style="width:{pct * 100}%;background:{pct > 0.5 ? '#4fb07c' : pct > 0.25 ? '#e0b040' : '#d94a3d'}"></i></span>
@@ -920,9 +953,9 @@
         <span class="mapname">{g.battle.map ? g.battle.map.split('/').pop()!.replace(/\.\w+$/, '') : 'Без карта'}</span>
         {#if order.length}<span class="round">Рунд {g.battle.round}</span>{/if}
         <span class="grow"></span>
-        <button class="icon" onclick={() => mapRef?.fitView()} title="Цялата карта" aria-label="Цялата карта">⤢</button>
+        {#if showMap}<button class="icon" onclick={() => mapRef?.fitView()} title="Цялата карта" aria-label="Цялата карта">⤢</button>{/if}
         <a class="icon" href="#/table" title="Пълна маса: карти, мъгла, мрежа" aria-label="Пълна маса">⚙</a>
-        <button class="icon mobile-only" onclick={() => (showMap = !showMap)} aria-expanded={showMap}>{showMap ? 'Скрий' : 'Карта'}</button>
+        <button class="icon maptoggle" onclick={() => { manualMap = !showMap; drawer = false }} aria-expanded={showMap} title={needMap ? 'Картата се отваря сама при бой и шаблони' : ''}>{showMap ? 'Скрий картата' : '🗺 Карта'}</button>
       </div>
       <div class="strip" class:empty={!order.length} aria-label="Ред на ходовете">
         {#if order.length}
@@ -933,17 +966,18 @@
           {/each}
         {/if}
       </div>
-      <div class="map" class:hidden={!showMap}>
+      <div class="map" class:off={!showMap}>
         {#if tpl}<div class="tplbar">Шаблон: <b>{tpl.label}</b>, {tpl.size} фута. Щракни в центъра (при конус и линия в началото) и влачи в посоката. <button class="link" onclick={() => { tpl = null; mapTool = 'move' }}>Откажи</button></div>{/if}
         <BattleMap bind:this={mapRef} {store} tool={mapTool} bind:selected areaShape={tpl?.shape ?? 'circle'} areaSize={tpl?.size ?? 20} areaLabel={tpl?.label ?? ''} onarea={placed} />
       </div>
 
       <div class="tabs" role="tablist">
         {#each [['journal', 'Дневник'], ['party', 'Група'], ['sheet', 'Лист'], ['combat', 'Бой'], ['more', 'Още']] as [k, label] (k)}
-          <button role="tab" aria-selected={tab === k} class:on={tab === k} onclick={() => (tab = k as Tab)}>{label}</button>
+          <button role="tab" aria-selected={tab === k} class:on={tab === k && (!showMap || drawer)} onclick={() => openTab(k as Tab)}>{label}</button>
         {/each}
       </div>
-      <div class="panel">
+      <div class="panel" class:open={drawer}>
+        {#if showMap}<button class="drawerclose" onclick={() => (drawer = false)} aria-label="Затвори панела">✕</button>{/if}
         {#if tab === 'journal'}
           <section>
             <h3>Текуща цел</h3>
@@ -1125,7 +1159,10 @@
 
 <style>
   .center { text-align: center; margin-top: 80px; }
-  .play { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 34%); }
+  .play { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 30%); }
+  .play.withmap { grid-template-columns: minmax(340px, 34%) minmax(0, 1fr); }
+  .play.withmap .feed { padding-inline: 16px; }
+  .play.withmap .composer { padding-inline: 16px; }
   .main { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
   .feed { overflow-y: auto; padding: 14px clamp(14px, 3vw, 36px) 12px; display: flex; flex-direction: column; gap: 14px; }
   .feed > * { width: 100%; max-width: 780px; margin-inline: auto; }
@@ -1235,12 +1272,20 @@
   .err { color: #f0a08a; margin: 0; font-size: 14px; }
   .ok { color: #8fd6a8; }
 
-  .side { border-left: 1px solid var(--line); background: var(--bg-2); display: grid; grid-template-rows: auto auto minmax(220px, 46%) auto minmax(0, 1fr); min-height: 0; }
+  .side { position: relative; border-left: 1px solid var(--line); background: var(--bg-2); display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); min-height: 0; }
+  .play.withmap .side { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  .map.off { display: none; }
+  .play.withmap .tabs { border-top: 1px solid var(--line); border-bottom: 0; }
+  .play.withmap .panel { display: none; position: absolute; z-index: 6; right: 0; bottom: 41px; top: 49px; width: min(420px, 92%); background: var(--bg-2); border-left: 1px solid var(--line); border-top: 1px solid var(--line); box-shadow: -12px 0 30px rgba(0, 0, 0, .45); }
+  .play.withmap .panel.open { display: grid; }
+  .drawerclose { position: sticky; top: 0; justify-self: end; margin-bottom: -30px; z-index: 1; background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; width: 30px; height: 30px; color: var(--ink-2); }
+  .maptoggle { color: var(--gold); border-color: #6b5426; }
+  .menubtn { background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; width: 30px; height: 30px; color: var(--ink-2); margin-right: 4px; }
+  .tabs button { padding: 0 2px; font-size: 14px; white-space: nowrap; }
   .maphead { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
   .mapname { font: 700 15px var(--sc); color: var(--gold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .round { font-size: 13px; color: var(--ink-2); }
   .icon { background: var(--bg-3); border: 1px solid var(--line); border-radius: 8px; min-width: 32px; height: 32px; display: inline-grid; place-items: center; color: var(--ink-2); text-decoration: none; padding: 0 8px; }
-  .mobile-only { display: none; }
   .strip.empty { display: block; padding: 0; border: 0; }
   .strip { display: flex; gap: 6px; padding: 6px 12px; overflow-x: auto; border-bottom: 1px solid var(--line); }
   .chip { position: relative; flex: none; width: 38px; height: 38px; border-radius: 50%; border: 2px solid transparent; color: #fff; font-weight: 700; font-size: 13px; }
@@ -1269,9 +1314,12 @@
     .feed { overflow: visible; }
     .composer { position: sticky; bottom: 0; z-index: 5; }
     .side { border-left: 0; border-top: 1px solid var(--line); grid-template-rows: auto auto auto auto auto; }
-    .map { height: 55vh; }
-    .map.hidden { display: none; }
-    .mobile-only { display: inline-grid; }
+    .play.withmap { grid-template-columns: 1fr; }
+    .map { height: 60vh; }
+    .play.withmap .side { grid-template-rows: auto auto auto auto auto; }
+    .play.withmap .panel, .play.withmap .panel.open { display: grid; position: static; width: auto; box-shadow: none; border: 0; }
+    .drawerclose { display: none; }
+    .menubtn { display: none; }
     .panel { overflow: visible; }
   }
   .warn { color: #e0b040; }

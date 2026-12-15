@@ -36,6 +36,10 @@ class AppState {
   progress = $state<LoadProgress | null>(null)
   error = $state('')
   route = $state<Route>(parseHash(typeof location !== 'undefined' ? location.hash : ''))
+  /** The navigation menu: hidden on phones and while the game shows a big map; open as an overlay. */
+  menuOpen = $state(false)
+  /** The game page asks for the whole width (big battle map). */
+  focus = $state(false)
   savedName = $state<string | null>(null)
   game = $state<GameStore | null>(null)
 
