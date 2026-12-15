@@ -231,6 +231,18 @@
   const streamShown = $derived(streaming ? stripStateBlocks(streaming.text.split(/```[ \t]*(игра|json)/i)[0]) : '')
 
   let retryMsg = $state('')
+  // A big tumbling die for every roll, for a moment.
+  let rollFx = $state(false)
+  let rollFxTimer: ReturnType<typeof setTimeout> | undefined
+  let rollSeen = rolls.tick
+  $effect(() => {
+    const t = rolls.tick
+    if (t === rollSeen) return
+    rollSeen = t
+    rollFx = true
+    clearTimeout(rollFxTimer)
+    rollFxTimer = setTimeout(() => (rollFx = false), 3200)
+  })
   async function sendToDm() {
     err = ''
     if (!action.trim()) {
@@ -1101,6 +1113,15 @@
         {/if}
       </div>
 
+      {#if rollFx && prefs.dice}
+        {#key rolls.tick}
+          {@const r = rolls.list[0]}
+          <div class="rollfx" class:crit={r.crit} class:fum={r.fumble} role="status" aria-live="polite">
+            <DiceShow total={r.nat ?? r.total} sides={r.sides} crit={r.crit} fumble={r.fumble} size={84} />
+            <div><span class="rl">{r.label}</span><b>{r.total}</b><span class="rt">{r.text.replace(/^\d+ /, '')}</span></div>
+          </div>
+        {/key}
+      {/if}
       <div class="composer">
         {#if streaming}
           <div class="row"><span class="small">{retryMsg || 'Разказвачът пише…'}</span><button class="btn" onclick={() => abort?.abort()}>Спри</button></div>
@@ -1611,6 +1632,15 @@
   kbd { background: var(--bg-3); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-size: 12px; }
   .hist { position: relative; font-size: 13px; }
   .hist summary { list-style: none; display: flex; align-items: center; gap: 6px; color: var(--ink-2); cursor: pointer; }
+  .rollfx { position: absolute; z-index: 7; left: 50%; top: 34%; transform: translateX(-50%); display: flex; gap: 14px; align-items: center; background: #1d1a14f2; border: 1px solid #6b5426; border-radius: 14px; padding: 12px 18px; box-shadow: 0 12px 34px rgba(0, 0, 0, .6); pointer-events: none; animation: fxin .25s ease-out, fxout .4s ease-in 2.8s forwards; max-width: min(480px, 92%); }
+  .rollfx div { display: grid; gap: 2px; }
+  .rollfx .rl { font-size: 13px; color: var(--ink-2); }
+  .rollfx b { font: 700 30px var(--sc); color: var(--gold); line-height: 1; }
+  .rollfx .rt { font-size: 12px; color: var(--ink-3); }
+  .rollfx.crit { border-color: #8fe3a8; } .rollfx.crit b { color: #8fe3a8; }
+  .rollfx.fum { border-color: #f0806a; } .rollfx.fum b { color: #f0806a; }
+  @keyframes fxin { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
+  @keyframes fxout { to { opacity: 0; } }
   .lastroll { display: inline-grid; place-items: center; min-width: 30px; height: 30px; border-radius: 7px; border: 1px solid var(--gold); color: var(--gold); font: 700 16px var(--sc); animation: pop .4s ease-out; }
   .lastroll.crit { border-color: #8fe3a8; color: #8fe3a8; } .lastroll.fum { border-color: #f0806a; color: #f0806a; }
   .hist ol { position: absolute; bottom: 38px; left: 0; z-index: 8; width: 340px; max-height: 320px; overflow: auto; margin: 0; padding: 8px 10px 8px 28px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, .5); display: grid; gap: 3px; }

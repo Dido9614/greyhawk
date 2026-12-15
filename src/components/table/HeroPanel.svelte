@@ -4,6 +4,7 @@
   import { app } from '../../lib/app.svelte'
   import { conditionText } from '../../lib/game/srd'
   import { roll } from '../../lib/game/dice'
+  import { rolls } from '../../lib/rolls.svelte'
 
   let { store, onimport, onevent }: { store: GameStore; onimport?: () => void; onevent?: (text: string) => void } = $props()
   const lp = $derived(levelProgress(store.game.hero))
@@ -17,6 +18,7 @@
   }
   function rollDeath() {
     const r = roll('d20')
+    rolls.add('Спасяване срещу смърт', r)
     const text = deathSave(store.game, r.total)
     store.changed()
     onevent?.(`Спасяване срещу смърт: d20 = ${r.total}. ${text.replace(/^[^:]+:\s*/, '')}`)
