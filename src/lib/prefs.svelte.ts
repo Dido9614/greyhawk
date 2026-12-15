@@ -1,5 +1,5 @@
 /** Reading and table preferences, kept in this browser. */
-export type Theme = 'dark' | 'parchment'
+export type Theme = 'book' | 'dark' | 'parchment'
 export type MapMode = 'auto' | 'always' | 'never'
 
 const KEY = 'gh-prefs'
@@ -11,7 +11,7 @@ interface Saved {
   enterSends: boolean
   dice: boolean
 }
-const DEFAULTS: Saved = { size: 17, width: 780, theme: 'dark', mapMode: 'auto', enterSends: true, dice: true }
+const DEFAULTS: Saved = { size: 18, width: 780, theme: 'book', mapMode: 'auto', enterSends: true, dice: true }
 
 function load(): Saved {
   try {
@@ -58,7 +58,7 @@ class Prefs {
     r.dataset.theme = this.theme
     r.style.setProperty('--read-size', `${this.size}px`)
     r.style.setProperty('--read-width', `${this.width}px`)
-    r.style.colorScheme = this.theme === 'parchment' ? 'light' : 'dark'
+    r.style.colorScheme = this.theme === 'dark' ? 'dark' : 'light'
   }
 }
 

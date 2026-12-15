@@ -1,5 +1,12 @@
 import { mount } from 'svelte'
+import '@fontsource/eb-garamond/400.css'
+import '@fontsource/eb-garamond/400-italic.css'
+import '@fontsource/eb-garamond/600.css'
+import '@fontsource/eb-garamond/700.css'
+import '@fontsource/cormorant-sc/600.css'
+import '@fontsource/cormorant-sc/700.css'
 import './app.css'
+import './theme-book.css'
 import App from './App.svelte'
 import { app } from './lib/app.svelte'
 

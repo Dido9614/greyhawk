@@ -1,0 +1,238 @@
+/*
+ * "Книга": the look of the Player's Handbook as the Homebrewery makes it.
+ * Parchment pages, dark red small-caps headings with gold rules, green notes, cream boxes, striped tables,
+ * statblocks on orange-cream paper. Fonts with Cyrillic: Cormorant SC (≈ Mrs Eaves Small Caps), EB Garamond (≈ Bookinsanity).
+ */
+:root[data-theme='book'] {
+  color-scheme: light;
+  --ink: #1f1a14;
+  --ink-2: #4a3e30;
+  --ink-3: #7a6a52;
+  --bg: #eee5ce;
+  --bg-2: #f4eddb;
+  --bg-3: #e6dab9;
+  --line: #c9ad6a;
+  --gold: #58180d;
+  --ember: #a0321c;
+  --blue: #2a5a8a;
+  --page: #fbf7ea;
+  --page-ink: #1f1a14;
+  --page-ink-2: #5a4a35;
+  --page-line: #c9ad6a;
+  --link: #8a2a12;
+  --serif: 'EB Garamond', 'Alegreya', Georgia, serif;
+  --sc: 'Cormorant SC', 'Alegreya SC', Georgia, serif;
+  --sans: 'Alegreya Sans', system-ui, sans-serif;
+  --note: #e0e5c1;
+  --desc: #faf7ea;
+  --red: #58180d;
+}
+
+/* Parchment with a faint grain */
+:root[data-theme='book'] body {
+  background-color: #eee5ce;
+  background-image:
+    radial-gradient(ellipse at 20% 0%, rgba(255, 250, 235, .55), transparent 60%),
+    radial-gradient(ellipse at 100% 100%, rgba(160, 120, 60, .16), transparent 55%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .25 0 0 0 0 .1 0 0 0 .07 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-attachment: fixed;
+}
+:root[data-theme='book'] a { color: var(--link); }
+:root[data-theme='book'] :focus-visible { outline-color: var(--red); }
+:root[data-theme='book'] h1, :root[data-theme='book'] h2, :root[data-theme='book'] h3 { color: var(--red); }
+
+/* Buttons and fields */
+:root[data-theme='book'] .btn { background: var(--bg-2); border-color: var(--line); color: var(--ink); }
+:root[data-theme='book'] .btn:hover { border-color: var(--red); }
+:root[data-theme='book'] .btn.primary { background: var(--red) !important; border-color: #3d0f07 !important; color: #f6efdd !important; }
+:root[data-theme='book'] input:not([type='checkbox']):not([type='radio']):not([type='range']),
+:root[data-theme='book'] textarea, :root[data-theme='book'] select { background: #fbf8ef !important; border-color: var(--line) !important; color: var(--ink) !important; }
+
+/* ---------- Navigation ---------- */
+:root[data-theme='book'] aside { background: #e4d6b0 !important; border-right: 1px solid var(--line) !important; }
+:root[data-theme='book'] aside h1, :root[data-theme='book'] aside .brand { color: var(--red) !important; font-family: var(--sc) !important; }
+:root[data-theme='book'] .quick a { background: #efe5c8 !important; border: 1px solid #d5be86; color: var(--ink) !important; }
+:root[data-theme='book'] .quick a.cur, :root[data-theme='book'] .note.cur { background: var(--red) !important; color: #f6efdd !important; }
+:root[data-theme='book'] .dir:hover, :root[data-theme='book'] .note:hover { background: #ecdfbd !important; }
+
+/* ---------- Note pages: the book itself ---------- */
+:root[data-theme='book'] .page {
+  background: #fbf7ea !important;
+  box-shadow: 0 0 0 1px #d8c495, 0 6px 26px rgba(80, 55, 20, .25) !important;
+}
+:root[data-theme='book'] .page .title, :root[data-theme='book'] .prose h1 { color: var(--red) !important; font-family: var(--sc); font-weight: 700; letter-spacing: .01em; }
+:root[data-theme='book'] .prose { font-family: var(--serif); font-size: 18px; }
+:root[data-theme='book'] .prose h2 { color: var(--red); font-weight: 700; border-bottom: 2px solid var(--line); }
+:root[data-theme='book'] .prose h3 { color: var(--red); font-weight: 700; border-bottom: 2px solid var(--line); padding-bottom: .1em; }
+:root[data-theme='book'] .prose h4, :root[data-theme='book'] .prose h5 { color: var(--red); font-family: var(--sc); font-weight: 700; }
+:root[data-theme='book'] .prose strong { color: #1f1a14; }
+:root[data-theme='book'] .prose a { color: var(--link); }
+:root[data-theme='book'] .prose li::marker { color: var(--red); }
+:root[data-theme='book'] .prose hr { border-top: 2px solid var(--line); }
+/* Tables: header in bold small caps, striped rows, no grid */
+:root[data-theme='book'] .prose table { font-family: var(--sans); font-size: .86em; }
+:root[data-theme='book'] .prose th { background: transparent !important; border: 0 !important; font-family: var(--sans); font-weight: 700; color: var(--ink); }
+:root[data-theme='book'] .prose td { border: 0 !important; }
+:root[data-theme='book'] .prose tbody tr:nth-child(odd) { background: var(--note); }
+/* Callouts become the green PHB note */
+:root[data-theme='book'] .prose .callout {
+  background: var(--note) !important;
+  border: 0 !important;
+  border-top: 4px solid #2e2a1f !important;
+  border-bottom: 4px solid #2e2a1f !important;
+  border-radius: 0 !important;
+  box-shadow: 0 1px 6px rgba(60, 50, 20, .25);
+  font-family: var(--sans);
+}
+:root[data-theme='book'] .prose .callout-title { color: var(--ink) !important; font-family: var(--sc) !important; font-size: 17px !important; }
+:root[data-theme='book'] .prose blockquote { background: var(--desc); border: 0; border-left: 0; box-shadow: 0 0 0 4px #faf7ea, 0 0 0 6px #c9ad6a; padding: .6em 1em; color: var(--ink); font-family: var(--sans); margin: 1.2em .4em; }
+:root[data-theme='book'] .prose code { background: #ece2c6; }
+:root[data-theme='book'] .chips a, :root[data-theme='book'] .chips span { background: #ece0bd !important; color: var(--red) !important; }
+
+/* Statblocks (notes tagged creature): the orange-cream monster frame */
+:root[data-theme='book'] .page.statblock .prose {
+  background: #fdf1dc;
+  padding: 14px 18px;
+  font-family: var(--sans);
+  font-size: 15px;
+  box-shadow: 0 0 1.2em #867453, 0 -6px 0 #e69a28, 0 6px 0 #e69a28;
+  margin: 10px 0;
+}
+:root[data-theme='book'] .page.statblock .prose h1, :root[data-theme='book'] .page.statblock .prose h2,
+:root[data-theme='book'] .page.statblock .prose h3, :root[data-theme='book'] .page.statblock .prose h4 { color: #7a200d; border-bottom: 0; }
+:root[data-theme='book'] .page.statblock .prose h3 { border-bottom: 1px solid #7a200d; }
+:root[data-theme='book'] .page.statblock .prose hr { border: 0; height: 5px; background: linear-gradient(10deg, #9c2b1b 50%, transparent 50%) 0 0 / 100% 100%; clip-path: polygon(0 50%, 100% 0, 100% 100%); }
+:root[data-theme='book'] .page.statblock .prose .callout { background: transparent !important; border: 0 !important; box-shadow: none; }
+:root[data-theme='book'] .page.statblock .prose tbody tr:nth-child(odd) { background: transparent; }
+:root[data-theme='book'] .page.statblock .prose strong { color: #7a200d; }
+
+/* ---------- Home ---------- */
+:root[data-theme='book'] .home .hero h1 { color: var(--red) !important; }
+:root[data-theme='book'] .card { background: var(--desc) !important; border: 1px solid #d8c495 !important; }
+:root[data-theme='book'] .card b { color: var(--red) !important; }
+:root[data-theme='book'] .solo { background: var(--desc) !important; box-shadow: 0 0 0 4px #faf7ea, 0 0 0 6px #c9ad6a, 0 8px 24px rgba(80, 55, 20, .25) !important; }
+:root[data-theme='book'] .solo h2 a { color: var(--red) !important; }
+:root[data-theme='book'] .sh { color: var(--red) !important; border-bottom: 2px solid var(--line); padding-bottom: 4px; }
+
+/* ---------- The game ---------- */
+:root[data-theme='book'] .topbar { border-bottom: 2px solid var(--line) !important; }
+:root[data-theme='book'] .where { color: var(--red) !important; font-family: var(--sc) !important; font-weight: 700; }
+:root[data-theme='book'] .banner span { color: var(--ink-3) !important; }
+:root[data-theme='book'] .banner h2 { color: var(--red) !important; font-weight: 700; }
+:root[data-theme='book'] .banner i { background: linear-gradient(90deg, transparent, #9c2b1b, transparent) !important; height: 3px !important; }
+/* The narrator: plain book text, no box */
+:root[data-theme='book'] .dm {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding: 4px 2px !important;
+}
+:root[data-theme='book'] .dm .who, :root[data-theme='book'] .you .who, :root[data-theme='book'] .rollcard .who, :root[data-theme='book'] .recap .who, :root[data-theme='book'] .rule .who {
+  color: var(--red) !important; font-family: var(--sc) !important; font-size: 15px !important; letter-spacing: .04em !important; font-weight: 700;
+}
+:root[data-theme='book'] .dm .prose { color: var(--ink) !important; font-family: var(--serif) !important; }
+:root[data-theme='book'] .dm .prose strong { color: #1f1a14 !important; }
+:root[data-theme='book'] .dm .prose em { color: #3a2f22 !important; }
+:root[data-theme='book'] .dm .prose a.internal { color: var(--red) !important; border-bottom-color: rgba(88, 24, 13, .4) !important; }
+:root[data-theme='book'] .dm .prose li::marker { color: var(--red) !important; }
+:root[data-theme='book'] .dm.live { opacity: .9; }
+/* The player: a cream "read aloud" box */
+:root[data-theme='book'] .feed > .you, :root[data-theme='book'] .you {
+  background: var(--desc) !important;
+  color: var(--ink) !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: 0 0 0 3px #faf7ea, 0 0 0 5px #c9ad6a, 2px 4px 10px rgba(80, 55, 20, .2) !important;
+  font-family: var(--sans);
+}
+/* Notes: the green PHB box */
+:root[data-theme='book'] .rollcard, :root[data-theme='book'] .rule, :root[data-theme='book'] .others, :root[data-theme='book'] .loot,
+:root[data-theme='book'] .regen, :root[data-theme='book'] .tplbar, :root[data-theme='book'] .diff, :root[data-theme='book'] .qb, :root[data-theme='book'] .conc, :root[data-theme='book'] .death {
+  background: var(--note) !important;
+  color: var(--ink) !important;
+  border: 0 !important;
+  border-top: 3px solid #2e2a1f !important;
+  border-bottom: 3px solid #2e2a1f !important;
+  border-radius: 0 !important;
+  box-shadow: 0 1px 5px rgba(60, 50, 20, .2) !important;
+}
+:root[data-theme='book'] .recap, :root[data-theme='book'] .sess, :root[data-theme='book'] .peek, :root[data-theme='book'] .help,
+:root[data-theme='book'] .toast, :root[data-theme='book'] .rollfx, :root[data-theme='book'] .tmenu, :root[data-theme='book'] .hist ol {
+  background: var(--desc) !important;
+  color: var(--ink) !important;
+  border: 0 !important;
+  border-radius: 2px !important;
+  box-shadow: 0 0 0 3px #faf7ea, 0 0 0 5px #c9ad6a, 0 10px 26px rgba(80, 55, 20, .3) !important;
+}
+:root[data-theme='book'] .toast { border-left: 0 !important; }
+:root[data-theme='book'] .toast span, :root[data-theme='book'] .peek b, :root[data-theme='book'] .sh, :root[data-theme='book'] .tmenu b, :root[data-theme='book'] .rollfx b { color: var(--red) !important; }
+:root[data-theme='book'] .rollfx .rl, :root[data-theme='book'] .rollfx .rt, :root[data-theme='book'] .peek p { color: var(--ink-2) !important; }
+:root[data-theme='book'] .events li { background: transparent !important; border: 0 !important; border-bottom: 1px solid #d8c495 !important; border-radius: 0 !important; color: var(--ink-2) !important; font-family: var(--sans); font-style: italic; }
+:root[data-theme='book'] .events span { color: var(--red) !important; }
+:root[data-theme='book'] .opts button { background: var(--desc) !important; border: 1px solid var(--line) !important; color: var(--ink) !important; border-radius: 2px !important; }
+:root[data-theme='book'] .opts button:hover { border-color: var(--red) !important; background: #fffdf5 !important; }
+:root[data-theme='book'] .opts b { color: var(--red) !important; font-family: var(--sc); }
+:root[data-theme='book'] .composer { background: #e8dcbc !important; border-top: 2px solid var(--line) !important; }
+:root[data-theme='book'] .tray, :root[data-theme='book'] .tray button { background: var(--desc) !important; border-color: var(--line) !important; color: var(--ink) !important; }
+:root[data-theme='book'] .tray button:hover { background: #fffdf5 !important; }
+:root[data-theme='book'] .lastroll { border-color: var(--red) !important; color: var(--red) !important; }
+:root[data-theme='book'] .partybar .pm, :root[data-theme='book'] .pm { background: var(--desc) !important; border-color: var(--line) !important; }
+:root[data-theme='book'] .tobottom { background: var(--red) !important; color: #f6efdd !important; border-color: #3d0f07 !important; }
+:root[data-theme='book'] .findbar { background: var(--bg) !important; }
+:root[data-theme='book'] .sessline { color: var(--red) !important; border-bottom: 2px solid var(--line) !important; }
+:root[data-theme='book'] .sh { font-family: var(--sc); }
+:root[data-theme='book'] kbd { background: var(--desc); border-color: var(--line); }
+
+/* Right column */
+:root[data-theme='book'] .side { background: #e9dec0 !important; border-left: 2px solid var(--line) !important; }
+:root[data-theme='book'] .maphead { background: #e4d6b0 !important; border-bottom: 1px solid var(--line) !important; }
+:root[data-theme='book'] .mapname { color: var(--red) !important; font-weight: 700; }
+:root[data-theme='book'] .strip { background: #ece2c6 !important; border-bottom: 1px solid var(--line) !important; }
+:root[data-theme='book'] .map { background: #2b241c !important; }
+:root[data-theme='book'] .tabs { background: #e4d6b0 !important; border-color: var(--line) !important; }
+:root[data-theme='book'] .tabs button { color: var(--ink-2) !important; font-family: var(--sc); font-weight: 700; font-size: 16px !important; }
+:root[data-theme='book'] .tabs button.on { color: var(--red) !important; box-shadow: inset 0 -3px 0 var(--red) !important; background: transparent !important; }
+:root[data-theme='book'] .panel { background: #f1e8d0 !important; }
+:root[data-theme='book'] .panel h3, :root[data-theme='book'] .side h3 { color: var(--red) !important; font-weight: 700; border-bottom: 2px solid var(--line); padding-bottom: 2px; }
+:root[data-theme='book'] .icon, :root[data-theme='book'] .menubtn, :root[data-theme='book'] .drawerclose, :root[data-theme='book'] .mini { background: var(--desc) !important; border-color: var(--line) !important; color: var(--ink) !important; }
+:root[data-theme='book'] .maptoggle { color: var(--red) !important; border-color: var(--red) !important; }
+:root[data-theme='book'] .chip { background: var(--desc) !important; border-color: var(--line) !important; color: var(--ink) !important; }
+:root[data-theme='book'] .chip.cur { background: var(--red) !important; color: #f6efdd !important; }
+
+/* Panels on the right: hero, party, sheet, combat */
+:root[data-theme='book'] .bar { background: #d9c9a6 !important; }
+:root[data-theme='book'] .bar b, :root[data-theme='book'] .bar span { color: #fff; }
+:root[data-theme='book'] .btn.red { background: #8a2a1a !important; border-color: #5a1a10 !important; color: #fbefe0 !important; }
+:root[data-theme='book'] .btn.green { background: #2f5a3a !important; border-color: #1f4028 !important; color: #effbe9 !important; }
+:root[data-theme='book'] .xbar { background: #d9c9a6 !important; }
+:root[data-theme='book'] .xbar i { background: var(--red) !important; }
+:root[data-theme='book'] .party li, :root[data-theme='book'] .atk li, :root[data-theme='book'] .spl li, :root[data-theme='book'] .tok-row, :root[data-theme='book'] .order li {
+  background: var(--desc) !important; border-color: #d8c495 !important;
+}
+:root[data-theme='book'] .roll, :root[data-theme='book'] .act { background: var(--desc) !important; border-color: var(--line) !important; color: var(--ink) !important; }
+:root[data-theme='book'] .roll:hover, :root[data-theme='book'] .act:hover:not(:disabled) { border-color: var(--red) !important; }
+:root[data-theme='book'] .mode button, :root[data-theme='book'] .seg button { background: var(--desc) !important; color: var(--ink-2) !important; }
+:root[data-theme='book'] .mode button.on, :root[data-theme='book'] .seg button.on { background: var(--red) !important; color: #f6efdd !important; }
+:root[data-theme='book'] .now { background: var(--note) !important; border-color: var(--red) !important; }
+:root[data-theme='book'] .order li.cur { background: #f3dcc8 !important; border-color: var(--red) !important; }
+:root[data-theme='book'] .bond b.bad, :root[data-theme='book'] .rep.bad, :root[data-theme='book'] .err, :root[data-theme='book'] .warn { color: #9c2b1b !important; }
+:root[data-theme='book'] .bond b.good, :root[data-theme='book'] .rep.good, :root[data-theme='book'] .ok { color: #2f6a3e !important; }
+:root[data-theme='book'] .pips i { background: #d9c9a6; }
+
+/* Settings, book, search */
+:root[data-theme='book'] .set section { background: var(--desc) !important; border: 0 !important; border-radius: 2px !important; box-shadow: 0 0 0 3px #faf7ea, 0 0 0 5px #c9ad6a !important; }
+:root[data-theme='book'] .sample { background: transparent !important; color: var(--ink) !important; border: 0 !important; }
+:root[data-theme='book'] .book { font-family: var(--serif) !important; }
+:root[data-theme='book'] .book h2::after { color: var(--red) !important; }
+:root[data-theme='book'] .tile { background: var(--desc) !important; border-color: #d8c495 !important; }
+
+/* Dice */
+:root[data-theme='book'] .die polygon { fill: #fbf7ea !important; stroke: var(--red) !important; }
+:root[data-theme='book'] .die .in { stroke: #c9ad6a !important; }
+:root[data-theme='book'] .die b { color: var(--red) !important; }
+:root[data-theme='book'] .die.crit polygon { stroke: #2f6a3e !important; } :root[data-theme='book'] .die.crit b { color: #2f6a3e !important; }
+:root[data-theme='book'] .die.fum polygon { stroke: #9c2b1b !important; }
+
+/* A statblock note is one big infobox: no float, the frame holds all of it */
+.page.statblock .prose .callout-infobox { float: none !important; width: auto !important; max-width: none !important; margin: 0 !important; }
+:root[data-theme='book'] input[type='range'], :root[data-theme='book'] input[type='checkbox'] { accent-color: var(--red); }

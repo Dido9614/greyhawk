@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isCreatureNote } from '../lib/game/srd'
   import DOMPurify from 'dompurify'
   import { app } from '../lib/app.svelte'
   import { createRenderer, noteHref, slugify } from '../lib/vault/render'
@@ -92,7 +93,7 @@
     <a href="#/">Към началото</a>
   </div>
 {:else}
-  <article class="page">
+  <article class="page" class:statblock={isCreatureNote(note)}>
     <header>
       {#if crumbs.length}<p class="crumbs">{crumbs.join(' › ')}</p>{/if}
       {#if !hasH1}<h1 class="title">{note.title}</h1>{/if}

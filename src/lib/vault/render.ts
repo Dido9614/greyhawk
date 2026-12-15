@@ -31,7 +31,8 @@ export function slugify(s: string): string {
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 
-const CALLOUT_RE = /^\[!([\w-]+)\]([+-]?)[ \t]*(.*)$/
+/** `[!note]`, `[!note]- Title`, and Obsidian's `[!infobox|left clean wmed static]` (metadata after |). */
+const CALLOUT_RE = /^\[!([\w-]+)(?:\|[^\]]*)?\]([+-]?)[ \t]*(.*)$/
 
 const CALLOUT_LABEL: Record<string, string> = {
   info: 'Информация', note: 'Бележка', tip: 'Съвет', hint: 'Съвет', important: 'Важно',
@@ -68,7 +69,8 @@ function calloutRule(state: StateCore) {
     const m = CALLOUT_RE.exec(lines[0].trim())
     if (!m) continue
     const type = m[1].toLowerCase()
-    const title = m[3].trim() || CALLOUT_LABEL[type] || m[1]
+    // An infobox (statblocks, NPC cards) has no title line of its own.
+    const title = m[3].trim() || (type === 'infobox' ? '' : CALLOUT_LABEL[type] || m[1])
     const callout: Callout = { type, title, fold: m[2] as Callout['fold'] }
     toks[i].meta = { callout }
     // find the matching close
@@ -122,6 +124,8 @@ export function createRenderer() {
         return `<a class="embed-card" href="${noteHref(path, l.heading)}">↳ ${esc(env.titleOf(path))}${l.heading ? ' › ' + esc(l.heading) : ''}</a>`
       }
       if (path) return `<a class="file-link" data-vault-file="${esc(path)}" href="#">${label}</a>`
+      // Layout spacers of the statblock template ("Infobox Blank Space.png") are not content.
+      if (/blank space/i.test(l.target)) return ''
       return `<span class="unresolved" title="Липсва в трезора">${label}</span>`
     }
     if (!l.target && l.heading) return `<a class="internal" href="#h-${slugify(l.heading)}">${label}</a>`
@@ -145,7 +149,7 @@ export function createRenderer() {
     const cls = `callout callout-${esc(c.type)}`
     const title = md.renderInline(c.title, _env)
     if (c.fold) return `<details class="${cls}"${c.fold === '+' ? ' open' : ''}><summary class="callout-title">${title}</summary><div class="callout-body">`
-    return `<div class="${cls}"><div class="callout-title">${title}</div><div class="callout-body">`
+    return title ? `<div class="${cls}"><div class="callout-title">${title}</div><div class="callout-body">` : `<div class="${cls}"><div class="callout-body">`
   }
   md.renderer.rules.blockquote_close = (tokens, idx, opts, _env, self) => {
     const c = calloutOf(tokens[idx])

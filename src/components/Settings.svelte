@@ -31,6 +31,7 @@
     <label>Ширина на разказа <b>{prefs.width}px</b><input type="range" min="560" max="1100" step="20" value={prefs.width} oninput={(e) => set('width', +e.currentTarget.value)} /></label>
     <div class="seg" role="radiogroup" aria-label="Тема">
       <span>Тема</span>
+      <button role="radio" aria-checked={prefs.theme === 'book'} class:on={prefs.theme === 'book'} onclick={() => set('theme', 'book')}>Книга</button>
       <button role="radio" aria-checked={prefs.theme === 'dark'} class:on={prefs.theme === 'dark'} onclick={() => set('theme', 'dark')}>Тъмна</button>
       <button role="radio" aria-checked={prefs.theme === 'parchment'} class:on={prefs.theme === 'parchment'} onclick={() => set('theme', 'parchment')}>Пергамент</button>
     </div>
