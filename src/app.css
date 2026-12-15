@@ -74,3 +74,29 @@ button { cursor: pointer; }
 .prose .callout-infobox { float: right; width: min(320px, 100%); margin: 0 0 1em 1.4em; font-size: .9em; }
 @media (max-width: 760px) { .prose .callout-infobox { float: none; margin: 1em 0; width: 100%; } }
 .prose .gh-dashboard-title { font: 700 2.2em var(--sc); color: #3b2a17; }
+
+/* ---------- Parchment theme ---------- */
+:root[data-theme='parchment'] {
+  --ink: #2b231a;
+  --ink-2: #5a4a35;
+  --ink-3: #7d6c55;
+  --bg: #efe6d2;
+  --bg-2: #e6dbc2;
+  --bg-3: #dccfb1;
+  --line: #c4b18a;
+  --gold: #8a5a14;
+  --ember: #b4501e;
+}
+:root[data-theme='parchment'] .dm { background: #f7f0df !important; border-color: #c9b48b !important; border-left-color: var(--gold) !important; }
+:root[data-theme='parchment'] .dm .prose { color: #2b231a !important; }
+:root[data-theme='parchment'] .dm .prose strong { color: #5a3d16 !important; }
+:root[data-theme='parchment'] .dm .prose em { color: #4a3a28 !important; }
+:root[data-theme='parchment'] .you { background: #dfe7f2 !important; border-color: #9fb3cf !important; color: #1f2b3e !important; }
+:root[data-theme='parchment'] .you .who { color: #3b5a85 !important; }
+:root[data-theme='parchment'] .events li { background: #efe3c4 !important; border-color: #c9b48b !important; color: #5a4a35 !important; }
+:root[data-theme='parchment'] .rollcard, :root[data-theme='parchment'] .others, :root[data-theme='parchment'] .recap,
+:root[data-theme='parchment'] .rule, :root[data-theme='parchment'] .qb, :root[data-theme='parchment'] .toast,
+:root[data-theme='parchment'] .peek, :root[data-theme='parchment'] .sample { background: #f7f0df !important; color: var(--ink) !important; }
+:root[data-theme='parchment'] .sample { color: #2b231a !important; }
+:root[data-theme='parchment'] .opts button { background: #f7f0df; }
+:root[data-theme='parchment'] .die polygon { fill: #f7f0df; }

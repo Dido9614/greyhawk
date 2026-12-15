@@ -13,6 +13,13 @@
   import PartyPanel from './table/PartyPanel.svelte'
   import SheetPanel from './table/SheetPanel.svelte'
   import Avatar from './Avatar.svelte'
+  import QuickBar from './QuickBar.svelte'
+  import DiceShow from './DiceShow.svelte'
+  import { prefs } from '../lib/prefs.svelte'
+  import { rolls } from '../lib/rolls.svelte'
+  import { toasts, toastKind } from '../lib/toast.svelte'
+  import { groupSessions } from '../lib/claude/story'
+  import { cleanText } from '../lib/claude/prompt'
   import { findMap, linkNotes, mapChoices, mapName, srdRefs } from '../lib/game/srd'
   import { crOf, downtimeNote, encounterTables, gearOf, regionFor, seasonOfMonth, SEASONS, travelDay, type Season } from '../lib/game/travel'
   import { buildRulesPrompt, RULES_MODEL } from '../lib/claude/rules'
@@ -44,8 +51,23 @@
     untrack(() => loadFiles().then(scrollDown))
   })
   const turns = $derived(parseStory(story))
-  let shown = $state(30)
-  const visible = $derived(turns.slice(-shown))
+  // Sessions: the current one open, older ones folded (with the summary from the solo note).
+  const groups = $derived(groupSessions(turns, store?.game.sessionEnds ?? []))
+  let openSessions = $state<number[]>([])
+  const sessionSummary = $derived.by(() => {
+    const out = new Map<number, { title: string; text: string }>()
+    for (const m of soloText.matchAll(/^## Какво се случи \(Сесия (\d+)(?:\s*·\s*([^)]*))?\)\s*\n([\s\S]*?)(?=^## |(?![\s\S]))/gm)) {
+      out.set(Number(m[1]), { title: (m[2] ?? '').trim(), text: cleanText(m[3]).replace(/\n+/g, ' ').slice(0, 260) })
+    }
+    return out
+  })
+  let findOpen = $state(false)
+  let findQ = $state('')
+  const found = $derived.by(() => {
+    const q = findQ.trim().toLowerCase()
+    if (q.length < 2) return []
+    return turns.filter((t) => t.dm.toLowerCase().includes(q) || t.player.toLowerCase().includes(q))
+  })
   const options = $derived(turns.length ? extractOptions(turns.at(-1)!.dm) : [])
 
   function html(md: string) {
@@ -54,10 +76,48 @@
   }
 
   let feed: HTMLElement | undefined = $state()
+  let atBottom = $state(true)
   async function scrollDown() {
     await tick()
     feed?.scrollTo({ top: feed.scrollHeight })
   }
+  function onFeedScroll() {
+    if (feed) atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80
+  }
+
+  // ---------- Note previews when pointing at a link in the story ----------
+  let peek = $state<{ path: string; x: number; y: number } | null>(null)
+  let peekTimer: ReturnType<typeof setTimeout> | undefined
+  function onFeedOver(e: PointerEvent) {
+    const a = (e.target as HTMLElement).closest?.('a.internal, a.embed-card') as HTMLAnchorElement | null
+    clearTimeout(peekTimer)
+    if (!a) {
+      peekTimer = setTimeout(() => (peek = null), 150)
+      return
+    }
+    const m = /#\/n\/([^:]+?)(?:::.*)?$/.exec(a.getAttribute('href') ?? '')
+    if (!m) return
+    const path = decodeURIComponent(m[1])
+    if (!vault.notes.has(path)) return
+    const r = a.getBoundingClientRect()
+    peekTimer = setTimeout(() => (peek = { path, x: Math.min(r.left, innerWidth - 340), y: r.bottom + 6 > innerHeight - 220 ? r.top - 226 : r.bottom + 6 }), 250)
+  }
+  const peekNote = $derived(peek ? vault.notes.get(peek.path) : null)
+  /** Plain text of a note for the preview: no headings, callouts, tables, links or emphasis. */
+  function plain(md: string): string {
+    return cleanText(md)
+      .replace(/^\s*#{1,6}\s+.*$/gm, '')
+      .replace(/^\s*>\s?(\[![^\]]*\][+-]?\s*)?/gm, '')
+      .replace(/^\s*\|.*\|\s*$/gm, '')
+      .replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2')
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/[*_`]{1,3}/g, '')
+      .replace(/^\s*[-*]\s+/gm, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+  const peekText = $derived(peekNote ? plain(peekNote.body).slice(0, 320) : '')
+  const peekImg = $derived(peekNote ? portraitOf(vault, peekNote.path) : undefined)
 
   // ---------- Composer ----------
   let action = $state('')
@@ -275,6 +335,10 @@
         await vault.save(JOURNAL_PATH, j)
         journal = j
       }
+      for (const line of summary) {
+        const k = toastKind(line)
+        if (k) toasts.push(line, k)
+      }
       const next = appendTurn(await read(STORY_PATH), { actor: store.game.hero.name, player: action.trim(), dm: parsed.narrative, scene: sceneTitle, events: summary })
       await vault.save(STORY_PATH, next.text)
       story = next.text
@@ -400,6 +464,12 @@
       await backupNow(`Сесия ${sessionNumber(soloText)}`).catch(() => {})
       const fresh = applySession(soloText, sessionParsed.update)
       await vault.save(solo.path, fresh.text)
+      const lastTurn = turns.at(-1)?.n
+      if (store && lastTurn && !(store.game.sessionEnds ?? []).includes(lastTurn)) {
+        store.game.sessionEnds = [...(store.game.sessionEnds ?? []), lastTurn]
+        store.changed()
+        await store.flush()
+      }
       const j = markSessionEnd(await read(JOURNAL_PATH), sessionNumber(soloText))
       await vault.save(JOURNAL_PATH, j)
       journal = j
@@ -429,6 +499,7 @@
     try {
       const r = roll(req.formula, req.mode, undefined, isAttack(req.label))
       lastRoll = { label: req.label, r }
+      rolls.add(req.label, r)
       addToAction(`${req.label}: ${r.text}`)
     } catch (e) {
       err = (e as Error).message
@@ -441,6 +512,7 @@
     try {
       const r = roll(formula, mode, undefined, isAttack(label))
       lastRoll = { label: label + (mode ? ' ' + modeLabel(mode) : ''), r }
+      rolls.add(lastRoll.label, r)
       addToAction(`${label}${mode ? ' ' + modeLabel(mode) : ''}: ${r.text}`)
     } catch (e) {
       err = (e as Error).message
@@ -451,6 +523,7 @@
     try {
       const r = roll(formula, mode, undefined, false)
       lastRoll = { label: formula + (mode ? ' ' + modeLabel(mode) : ''), r }
+      rolls.add(lastRoll.label, r)
       addToAction(`Хвърлям ${formula}${mode ? ' ' + modeLabel(mode) : ''}: ${r.text}`)
     } catch (e) {
       trayErr = (e as Error).message
@@ -709,6 +782,56 @@
     })
   })
 
+  // ---------- A notice when there is XP for a new level ----------
+  const levelReady = $derived(store ? levelProgress(store.game.hero) : null)
+  let levelSeen = $state<number | null>(null)
+  $effect(() => {
+    const lp = levelReady
+    if (!lp) return
+    untrack(() => {
+      if (lp.ready && levelSeen !== null && levelSeen < lp.xpLevel) toasts.push(`Ниво ${lp.xpLevel}! Вдигни го в D&D Beyond и внеси героя отново.`, 'level', 10000)
+      levelSeen = lp.xpLevel
+    })
+  })
+
+  // ---------- Keyboard ----------
+  let helpOpen = $state(false)
+  function onKey(e: KeyboardEvent) {
+    const el = e.target as HTMLElement
+    const typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
+    if (e.key === 'Escape') {
+      peek = null
+      helpOpen = false
+      if (drawer) drawer = false
+      return
+    }
+    if (typing || e.ctrlKey || e.metaKey || e.altKey || !store) return
+    if (/^[1-9]$/.test(e.key) && options[Number(e.key) - 1] && step === 'write' && !streaming) {
+      e.preventDefault()
+      pick(options[Number(e.key) - 1], Number(e.key) - 1)
+    } else if (e.key === ' ' && store.game.roll && lastRoll?.label !== store.game.roll.label && step === 'write' && !streaming) {
+      e.preventDefault()
+      rollRequest()
+    } else if (e.key === 'm' || e.key === 'м') {
+      manualMap = !showMap
+      drawer = false
+    } else if (e.key === '?') {
+      helpOpen = !helpOpen
+    } else if (e.key === '/') {
+      e.preventDefault()
+      findOpen = true
+      tick().then(() => document.getElementById('find')?.focus())
+    }
+  }
+  function onComposerKey(e: KeyboardEvent) {
+    if (e.key !== 'Enter' || e.isComposing) return
+    const send = prefs.enterSends ? !e.shiftKey && !e.ctrlKey && !e.metaKey : e.ctrlKey || e.metaKey
+    if (!send) return
+    e.preventDefault()
+    if (direct) sendToDm()
+    else copyPrompt()
+  }
+
   // ---------- Right column ----------
   type Tab = 'journal' | 'party' | 'sheet' | 'combat' | 'more'
   let tab = $state<Tab>('journal')
@@ -721,7 +844,9 @@
    * a new map from the DM. The button overrides that until the need changes.
    */
   const needMap = $derived(
-    !!tpl || order.length > 0 || !!store?.game.battle.tokens.some((t) => t.kind === 'foe' && t.hp > 0 && !t.hidden),
+    !!tpl ||
+      prefs.mapMode === 'always' ||
+      (prefs.mapMode === 'auto' && (order.length > 0 || !!store?.game.battle.tokens.some((t) => t.kind === 'foe' && t.hp > 0 && !t.hidden))),
   )
   let manualMap = $state<boolean | null>(null)
   $effect(() => {
@@ -771,6 +896,8 @@
   }
 </script>
 
+<svelte:window onkeydown={onKey} />
+
 
 {#if settingsOpen}
   <ApiSettings onclose={(saved) => { settingsOpen = false; if (saved) { api = loadSettings(); manualMode = false } }} />
@@ -788,10 +915,12 @@
   <div class="play" class:withmap={showMap}>
     <!-- ===== Left: the story ===== -->
     <div class="main">
-      <div class="feed" bind:this={feed}>
+      <div class="feed" bind:this={feed} onscroll={onFeedScroll} onpointerover={onFeedOver} role="log" aria-label="Разказът">
         <div class="topbar">
           {#if showMap}<button class="menubtn" onclick={() => (app.menuOpen = !app.menuOpen)} aria-label="Меню" title="Меню">☰</button>{/if}
           <span class="where">{g.location || 'Соло игра'}</span>
+          <button class="menubtn find" onclick={() => { findOpen = !findOpen; findQ = ''; if (findOpen) tick().then(() => document.getElementById('find')?.focus()) }} aria-label="Търси в разказа" title="Търси в разказа (/)">🔍</button>
+          <button class="menubtn" onclick={() => (helpOpen = !helpOpen)} aria-label="Клавиши" title="Клавиши (?)">?</button>
           {#if h}<span class="hero">{h.name} · <b class:low={h.hp / h.maxHp <= 0.25}>{h.hp}/{h.maxHp} HP</b>{h.tempHp ? ` +${h.tempHp}` : ''} · AC {h.ac}{typeof h.xp === 'number' ? ` · ${h.xp} XP` : ''}</span>{/if}
         </div>
         {#if g.party.length}
@@ -819,14 +948,13 @@
           </div>
         {/if}
 
-        {#if turns.length > shown}<button class="btn more" onclick={() => (shown += 30)}>Покажи по-ранни ходове ({turns.length - shown})</button>{/if}
 
         {#if !turns.length}
           <div class="banner"><span>Сцената е заредена</span><h2>{g.location || 'Началото'}</h2><i></i></div>
           <div class="dm"><span class="who">Разказвач</span><p>{sceneOf(g, solo) || 'Опиши сцената в раздела „Още“ или просто напиши първия си ход.'}</p></div>
         {/if}
 
-        {#each visible as t (t.n)}
+        {#snippet turnView(t: (typeof turns)[number])}
           {#if t.scene}<div class="banner"><span>Сцената е заредена</span><h2>{t.scene}</h2><i></i></div>{/if}
           <div class="you"><span class="who">{t.actor || h?.name}</span>{t.player}</div>
           {#if editing?.n === t.n}
@@ -841,7 +969,36 @@
           {#if t.events.length}
             <ul class="events">{#each t.events as e, i (i)}<li><span aria-hidden="true">✦</span> {e}</li>{/each}</ul>
           {/if}
-        {/each}
+        {/snippet}
+
+        {#if findOpen}
+          <div class="findbar">
+            <input id="find" bind:value={findQ} placeholder="Търси в разказа: име, място, дума…" aria-label="Търси в разказа" />
+            <span class="muted small">{findQ.trim().length > 1 ? `${found.length} хода` : ''}</span>
+            <button class="link" onclick={() => { findOpen = false; findQ = '' }}>затвори</button>
+          </div>
+        {/if}
+
+        {#if findOpen && findQ.trim().length > 1}
+          {#each found as t (t.n)}<p class="small muted">Ход {t.n} · {t.when}</p>{@render turnView(t)}{:else}<p class="muted">Нищо не намерих.</p>{/each}
+        {:else}
+          {#each groups as grp, gi (grp.n)}
+            {@const last = gi === groups.length - 1}
+            {@const sum = sessionSummary.get(grp.n)}
+            {#if !last && !openSessions.includes(grp.n)}
+              <button class="sess" onclick={() => (openSessions = [...openSessions, grp.n])}>
+                <span class="sh">Сесия {grp.n}{sum?.title ? ' · ' + sum.title : ''} <span class="muted">· {grp.day} · {grp.turns.length} хода</span></span>
+                {#if sum?.text}<span class="ss">{sum.text}</span>{/if}
+                <span class="link small">покажи ▾</span>
+              </button>
+            {:else}
+              {#if groups.length > 1}
+                <div class="sessline"><span>Сесия {grp.n}{sum?.title ? ' · ' + sum.title : ''} · {grp.day}</span>{#if !last}<button class="link small" onclick={() => (openSessions = openSessions.filter((x) => x !== grp.n))}>сгъни ▴</button>{/if}</div>
+              {/if}
+              {#each grp.turns as t (t.n)}{@render turnView(t)}{/each}
+            {/if}
+          {/each}
+        {/if}
 
         {#if streaming}
           <div class="you"><span class="who">{h?.name}</span>{streaming.player}</div>
@@ -864,9 +1021,9 @@
               <b>{g.roll.label}</b> <span class="muted">{g.roll.formula} {modeLabel(g.roll.mode)}</span>
             </div>
             {#if lastRoll?.label === g.roll.label}
-              <div class="res" class:crit={lastRoll.r.crit} class:fum={lastRoll.r.fumble}><strong>{lastRoll.r.total}</strong><span>{lastRoll.r.text.replace(/^\d+ /, '')}</span></div>
+              <div class="res" class:crit={lastRoll.r.crit} class:fum={lastRoll.r.fumble}><DiceShow total={lastRoll.r.total} crit={lastRoll.r.crit} fumble={lastRoll.r.fumble} /><span>{lastRoll.r.text.replace(/^\d+ /, '')}</span></div>
             {:else}
-              <button class="btn primary" onclick={rollRequest}>🎲 Хвърли</button>
+              <button class="btn primary" onclick={rollRequest} title="Space">🎲 Хвърли</button>
             {/if}
           </div>
           <p class="hint">Или хвърли в D&D Beyond и напиши резултата в хода си.</p>
@@ -888,6 +1045,9 @@
             </div>
           {/if}
         {/if}
+        {#if !atBottom}
+          <button class="tobottom" class:live={!!streaming} onclick={scrollDown}>{streaming ? '↓ ново' : '↓ към края'}</button>
+        {/if}
       </div>
 
       <div class="composer">
@@ -906,7 +1066,10 @@
               <button class="btn" onclick={loot}>Претърси за плячка</button>
             </div>
           {/if}
-          <textarea id="act" rows="3" bind:value={action} placeholder="Какво прави {h?.name}? Например „Сплашвам Вериса да каже кой е Учителят“ или просто „2“." oninput={() => (err = '')} onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && (direct ? sendToDm() : copyPrompt())}></textarea>
+          {#if order.length && store}
+            <QuickBar {store} onroll={rollSheet} onuse={addToAction} onnote={(p) => { if (!manual.includes(p)) manual = [...manual, p] }} />
+          {/if}
+          <textarea id="act" rows="3" bind:value={action} placeholder="Какво прави {h?.name}? Например „Сплашвам Вериса да каже кой е Учителят“ или просто „2“." oninput={() => (err = '')} onkeydown={onComposerKey}></textarea>
           <div class="row">
             {#if direct}
               <button class="btn primary" onclick={sendToDm} disabled={busy}>Изпрати</button>
@@ -922,6 +1085,12 @@
               <input bind:value={trayFormula} aria-label="Формула на зара" placeholder="2d6+3" onkeydown={(e) => e.key === 'Enter' && rollTray(trayFormula, undefined)} />
               <button onclick={() => rollTray(trayFormula, undefined)} aria-label="Хвърли формулата">🎲</button>
             </div>
+            {#if rolls.list.length}
+              <details class="hist">
+                <summary title="Последните хвърляния">{#key rolls.tick}<span class="lastroll" class:crit={rolls.list[0].crit} class:fum={rolls.list[0].fumble}>{rolls.list[0].total}</span>{/key} история</summary>
+                <ol>{#each rolls.list as r, i (i)}<li class:crit={r.crit} class:fum={r.fumble}><b>{r.total}</b> {r.label} <span class="muted">{r.text.replace(/^\d+ /, '')} · {r.at}</span></li>{/each}</ol>
+              </details>
+            {/if}
             <span class="grow"></span>
             {#if direct}
               <span class="muted small">≈ {estimateTokens(prompt).toLocaleString('bg-BG')} ток.{lastCost !== null ? ` · ход ≈ $${lastCost.toFixed(3)}` : ''} · месец ≈ ${monthly.usd.toFixed(2)}</span>
@@ -946,6 +1115,25 @@
         {#if err}<p class="err" role="alert">{err}</p>{/if}
       </div>
     </div>
+
+    {#if peek && peekNote}
+      <div class="peek" style="left:{peek.x}px;top:{peek.y}px" role="tooltip">
+        {#if peekImg}<Avatar img={peekImg} text={peekNote.title} size={54} />{/if}
+        <div><b>{peekNote.title}</b><p>{peekText}{peekText.length >= 320 ? '…' : ''}</p></div>
+      </div>
+    {/if}
+    {#if helpOpen}
+      <div class="help" role="dialog" aria-label="Клавиши">
+        <b>Клавиши</b>
+        <ul>
+          <li><kbd>Enter</kbd> изпраща хода{prefs.enterSends ? ', ' : ''}{#if prefs.enterSends}<kbd>Shift</kbd>+<kbd>Enter</kbd> нов ред{:else} само с <kbd>Ctrl</kbd>{/if}</li>
+          <li><kbd>1</kbd>–<kbd>9</kbd> избира опция</li>
+          <li><kbd>Space</kbd> хвърля поискания зар</li>
+          <li><kbd>M</kbd> карта · <kbd>/</kbd> търсене · <kbd>Esc</kbd> затваря · <kbd>?</kbd> тази помощ</li>
+        </ul>
+        <button class="link" onclick={() => (helpOpen = false)}>затвори</button>
+      </div>
+    {/if}
 
     <!-- ===== Right: map and panels ===== -->
     <aside class="side">
@@ -1165,7 +1353,7 @@
   .play.withmap .composer { padding-inline: 16px; }
   .main { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
   .feed { overflow-y: auto; padding: 14px clamp(14px, 3vw, 36px) 12px; display: flex; flex-direction: column; gap: 14px; }
-  .feed > * { width: 100%; max-width: 780px; margin-inline: auto; }
+  .feed > * { width: 100%; max-width: var(--read-width, 780px); margin-inline: auto; }
   .topbar { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
   .where { font: 700 14px var(--sans); color: var(--gold); letter-spacing: .03em; }
   .hero { font-size: 14px; color: var(--ink-2); }
@@ -1227,7 +1415,7 @@
   .you .who { color: #9fb8de; }
   .dm { background: #1c1912; border: 1px solid #4a3d24; border-left: 3px solid var(--gold); border-radius: 4px 12px 12px 12px; padding: 12px 18px; }
   .dm .who { color: #b8955a; }
-  .dm .prose { color: #eadfc8; font-size: 17px; }
+  .dm .prose { color: #eadfc8; font-size: var(--read-size, 17px); }
   .dm .prose :global(p:first-child) { margin-top: 0; }
   .dm .prose :global(p:last-child) { margin-bottom: 0; }
   .dm .prose :global(strong) { color: #f3e3bd; }
@@ -1243,10 +1431,7 @@
   .rollcard b { font: 700 18px var(--sc); color: var(--ink); }
   .rollcard .who { color: var(--ember); }
   .res { display: grid; justify-items: end; }
-  .res strong { font: 700 34px var(--sc); color: var(--gold); line-height: 1; }
   .res span { font-size: 12px; color: var(--ink-2); }
-  .res.crit strong { color: #8fe3a8; }
-  .res.fum strong { color: #f0806a; }
   .hint { font-size: 12px; color: var(--ink-3); margin: -8px 0 0; text-align: right; }
   .opts { display: flex; flex-wrap: wrap; gap: 8px; }
   .opts button { background: var(--bg-2); border: 1px solid #6b5426; color: var(--ink); border-radius: 999px; padding: 8px 14px; text-align: left; min-height: 40px; }
@@ -1255,7 +1440,7 @@
   .undo { font-size: 13px; color: var(--ink-3); margin: 0; }
   .link { background: none; border: 0; color: var(--gold); text-decoration: underline; padding: 0; }
   .composer { border-top: 1px solid var(--line); background: var(--bg-2); padding: 10px clamp(14px, 3vw, 36px); display: grid; gap: 8px; }
-  .composer > * { width: 100%; max-width: 780px; margin-inline: auto; }
+  .composer > * { width: 100%; max-width: var(--read-width, 780px); margin-inline: auto; }
   textarea, .search { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font: 16px/1.45 var(--sans); color: var(--ink); resize: vertical; }
   .search { min-height: 36px; padding: 0 10px; }
   .mono { font: 12px/1.4 ui-monospace, monospace; margin-top: 6px; }
@@ -1323,4 +1508,30 @@
     .panel { overflow: visible; }
   }
   .warn { color: #e0b040; }
+  .main { position: relative; }
+  .feed > .tobottom { position: sticky; z-index: 4; bottom: 8px; width: auto; align-self: center; margin-top: auto; background: var(--bg-3); border: 1px solid #6b5426; color: var(--gold); border-radius: 999px; padding: 6px 14px; box-shadow: 0 4px 14px rgba(0, 0, 0, .5); }
+  .tobottom.live { background: #4a3a17; }
+  .find { margin-left: 4px; }
+  .findbar { display: flex; gap: 8px; align-items: center; position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 4px 0; }
+  .findbar input { flex: 1; min-height: 36px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; color: var(--ink); }
+  .sess { display: grid; gap: 4px; text-align: left; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; color: var(--ink); }
+  .sess:hover { border-color: #6b5426; }
+  .sh { font: 700 15px var(--sc); color: var(--gold); }
+  .ss { font-size: 14px; color: var(--ink-2); }
+  .sessline { display: flex; justify-content: space-between; align-items: center; font: 600 12px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  .peek { position: fixed; z-index: 50; width: 330px; display: flex; gap: 10px; background: #1d1a14; border: 1px solid #6b5426; border-radius: 10px; padding: 10px 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, .55); pointer-events: none; }
+  .peek b { font: 700 15px var(--sc); color: var(--gold); }
+  .peek p { margin: 4px 0 0; font-size: 13px; line-height: 1.45; color: var(--ink-2); }
+  .help { position: fixed; z-index: 55; left: 50%; top: 20%; transform: translateX(-50%); background: var(--bg-2); border: 1px solid #6b5426; border-radius: 12px; padding: 14px 18px; box-shadow: 0 12px 40px rgba(0, 0, 0, .6); }
+  .help ul { margin: 8px 0; padding-left: 18px; display: grid; gap: 4px; }
+  kbd { background: var(--bg-3); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-size: 12px; }
+  .hist { position: relative; font-size: 13px; }
+  .hist summary { list-style: none; display: flex; align-items: center; gap: 6px; color: var(--ink-2); cursor: pointer; }
+  .lastroll { display: inline-grid; place-items: center; min-width: 30px; height: 30px; border-radius: 7px; border: 1px solid var(--gold); color: var(--gold); font: 700 16px var(--sc); animation: pop .4s ease-out; }
+  .lastroll.crit { border-color: #8fe3a8; color: #8fe3a8; } .lastroll.fum { border-color: #f0806a; color: #f0806a; }
+  .hist ol { position: absolute; bottom: 38px; left: 0; z-index: 8; width: 340px; max-height: 320px; overflow: auto; margin: 0; padding: 8px 10px 8px 28px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, .5); display: grid; gap: 3px; }
+  .hist li b { color: var(--gold); margin-right: 4px; }
+  .hist li.crit b { color: #8fe3a8; } .hist li.fum b { color: #f0806a; }
+  .res { align-items: center; }
+  @keyframes pop { from { transform: scale(1.5); } to { transform: none; } }
 </style>

@@ -1,9 +1,10 @@
 <script lang="ts">
   import { app } from '../../lib/app.svelte'
   import type { Mode } from '../../lib/game/dice'
-  import { addLog, changeItems, COINS, type Spell } from '../../lib/game/state'
+  import { changeItems, COINS, type Spell } from '../../lib/game/state'
   import { attacksOf, findItem, isConsumable, searchNotes, spellInfo } from '../../lib/game/srd'
   import { spellArea } from '../../lib/game/extras'
+  import { canCast, castSpell, spellLevelText, spellSlots } from '../../lib/game/spells'
   import type { GameStore } from '../../lib/game/store.svelte'
   import { noteHref } from '../../lib/vault/render'
 
@@ -17,48 +18,15 @@
   const d20 = (n: number) => 'd20' + (n ? sg(n) : '')
 
   // ---- Spells ----
-  /** Spell slot resources by level: "Клетки 1-во ниво", "Клетки на пакта (2-ро ниво)". */
-  const slots = $derived(
-    h.resources
-      .map((r, i) => ({ r, i, level: Number(/^Клетки(?: на пакта)?\D*(\d)/.exec(r.name)?.[1] ?? 0) }))
-      .filter((x) => x.level > 0)
-      .sort((a, b) => a.level - b.level),
-  )
-  /** "Unseen Servant (безплатно)" on the table is the same resource as "Unseen Servant" on the sheet. */
-  const base = (x: string) => x.replace(/\s*\(.*?\)\s*$/, '').trim().toLowerCase()
-  const freeRes = (sp: Spell) => (sp.free ? store.game.hero.resources.find((r) => base(r.name) === base(sp.free!) && r.cur > 0) : undefined)
-  const spellLevel = (n: number) => (n ? `${n}-во` : 'заговор')
+  const slots = $derived(spellSlots(h))
+  const spellLevel = spellLevelText
   let slotFor = $state<Record<string, number>>({})
-  function canCast(sp: Spell): boolean {
-    if (sp.level === 0) return true
-    if (freeRes(sp)) return true
-    return slots.some((x) => x.level >= sp.level && x.r.cur > 0)
-  }
   function cast(sp: Spell) {
-    const g = store.game
-    let how = ''
-    if (sp.level > 0) {
-      const free = freeRes(sp)
-      if (free) {
-        free.cur -= 1
-        how = ' (безплатното използване)'
-      } else {
-        const want = slotFor[sp.name] ?? slots.find((x) => x.level >= sp.level && x.r.cur > 0)?.level
-        const slot = slots.find((x) => x.level === want && x.r.cur > 0) ?? slots.find((x) => x.level >= sp.level && x.r.cur > 0)
-        if (!slot) return
-        g.hero.resources[slot.i].cur -= 1
-        how = ` (клетка ${spellLevel(slot.level)} ниво)`
-      }
-    }
-    const info = sp.note ? spellInfo(vault, sp.note, h.level ?? 1) : null
-    if (sp.conc || info?.conc) {
-      if (g.hero.concentration) addLog(g, `${g.hero.name}: край на концентрацията върху ${g.hero.concentration}`)
-      g.hero.concentration = sp.name
-    }
-    addLog(g, `${g.hero.name} прави ${sp.name}${how}`)
+    const r = castSpell(store.game, vault, sp, slotFor[sp.name])
+    if (!r) return
     store.changed()
-    if (sp.note) onnote?.(sp.note)
-    onuse(`Правя ${sp.name}${how}.${info?.save && h.spellDc ? ` Спасяване ${info.save} срещу DC ${h.spellDc}.` : ''}`)
+    if (r.note) onnote?.(r.note)
+    onuse(r.text)
   }
   const spellRows = $derived((h.spells ?? []).map((sp) => ({ sp, info: sp.note ? spellInfo(vault, sp.note, h.level ?? 1) : null, area: sp.note ? spellArea(vault.notes.get(sp.note)?.body ?? '') : null })))
 
@@ -143,7 +111,7 @@
             <span class="lv">{spellLevel(sp.level)}{sp.conc || info?.conc ? ' · К' : ''}{sp.ritual ? ' · Р' : ''}{sp.free ? ' · безпл.' : ''}</span>
           </div>
           <div class="ab">
-            <button class="roll cast" onclick={() => cast(sp)} disabled={!canCast(sp)}>Направи</button>
+            <button class="roll cast" onclick={() => cast(sp)} disabled={!canCast(h, sp)}>Направи</button>
             {#if sp.level > 0 && !sp.free && slots.filter((x) => x.level >= sp.level).length > 1}
               <select aria-label="Клетка за {sp.name}" onchange={(e) => (slotFor[sp.name] = +e.currentTarget.value)}>
                 {#each slots.filter((x) => x.level >= sp.level) as x (x.level)}<option value={x.level}>{spellLevel(x.level)} ниво</option>{/each}

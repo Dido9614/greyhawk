@@ -9,6 +9,9 @@
   import Table from './components/table/Table.svelte'
   import Turn from './components/Turn.svelte'
   import Book from './components/Book.svelte'
+  import Settings from './components/Settings.svelte'
+  import Toasts from './components/Toasts.svelte'
+  import { prefs } from './lib/prefs.svelte'
 
   const title = $derived.by(() => {
     const r = app.route
@@ -23,12 +26,19 @@
   $effect(() => {
     document.title = title
   })
+  $effect(() => {
+    prefs.theme
+    prefs.size
+    prefs.width
+    prefs.apply()
+  })
   function onkey(e: KeyboardEvent) {
     if (e.key === 'Escape' && app.menuOpen) app.menuOpen = false
   }
 </script>
 
 <svelte:window onkeydown={onkey} />
+<Toasts />
 
 {#if !app.vault}
   <Welcome />
@@ -50,6 +60,8 @@
           <NoteView path={app.route.path} heading={app.route.heading} />
         {:else if app.route.name === 'turn'}
           <Turn />
+        {:else if app.route.name === 'settings'}
+          <Settings />
         {:else if app.route.name === 'book'}
           <Book />
         {:else if app.route.name === 'table'}

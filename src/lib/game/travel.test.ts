@@ -195,3 +195,14 @@ describe('real SRD spell with linked words', () => {
     expect(sa(vault.notes.get(p)!.body)).toMatchObject({ shape: 'cone', size: 15 })
   })
 })
+import { groupSessions } from '../claude/story'
+describe('sessions in the story', () => {
+  const t = (n: number, when: string) => ({ n, when, player: '', dm: '', actor: '', events: [] })
+  it('splits by recorded session ends, else by day', () => {
+    const turns = [t(1, '14 декември 2026 г. в 19:00'), t(2, '14 декември 2026 г. в 19:30'), t(3, '15 декември 2026 г. в 11:00'), t(4, '15 декември 2026 г. в 11:20')]
+    expect(groupSessions(turns).map((g) => g.turns.map((x) => x.n))).toEqual([[1, 2], [3, 4]])
+    expect(groupSessions(turns, [1]).map((g) => g.turns.map((x) => x.n))).toEqual([[1], [2], [3, 4]])
+    expect(groupSessions(turns, [3]).map((g) => g.turns.map((x) => x.n))).toEqual([[1, 2, 3], [4]])
+    expect(groupSessions(turns)[0].day).toBe('14 декември 2026')
+  })
+})

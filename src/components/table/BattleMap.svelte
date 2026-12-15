@@ -5,7 +5,7 @@
 <script lang="ts">
   import { app } from '../../lib/app.svelte'
   import { estimateGrid, grayFromImage } from '../../lib/game/grid'
-  import { feet, fogOf, fogRect, moveToken, type Area, type AreaShape, type Calibration, type Token } from '../../lib/game/state'
+  import { addLog, damageHero, feet, fogOf, fogRect, moveToken, setHeroHp, setTokenHp, type Area, type AreaShape, type Calibration, type Token } from '../../lib/game/state'
   import type { GameStore } from '../../lib/game/store.svelte'
 
   let { store, tool, selected = $bindable(), areaShape, areaSize, areaLabel = '', onarea, fogMode = 'r', peek = false }: { store: GameStore; tool: Tool; selected: string | null; areaShape: AreaShape; areaSize: number; areaLabel?: string; onarea?: (a: Area) => void; fogMode?: 'r' | 'h'; peek?: boolean } = $props()
@@ -147,6 +147,63 @@
     moveToken(store.game, t.id, x, y)
     store.changed()
   }
+  /** Squares the dragged token can still reach this turn (2024: every square, diagonals too, is 5 feet). */
+  const reach = $derived.by(() => {
+    if (!drag) return []
+    const t = g.battle.tokens.find((k) => k.id === drag!.id)
+    if (!t) return []
+    const r = Math.floor(Math.max(0, t.speed - t.moved) / ft)
+    if (r <= 0 || r > 40) return []
+    const out: [number, number][] = []
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (dx || dy) out.push([drag.start[0] + dx, drag.start[1] + dy])
+    return out
+  })
+
+  // ---- Right-click menu of a token ----
+  let menu = $state<{ id: string; x: number; y: number } | null>(null)
+  let menuAmt = $state(5)
+  let menuDel = $state(false)
+  const menuTok = $derived(menu ? g.battle.tokens.find((t) => t.id === menu!.id) ?? null : null)
+  function tokenMenu(e: MouseEvent, t: Token) {
+    e.preventDefault()
+    selected = t.id
+    menuDel = false
+    menu = { id: t.id, x: Math.min(e.clientX, innerWidth - 240), y: Math.min(e.clientY, innerHeight - 260) }
+  }
+  function menuHp(sign: 1 | -1) {
+    const t = menuTok
+    if (!t) return
+    const n = Math.max(0, Math.round(menuAmt || 0))
+    if (t.kind === 'pc' && t.name === g.hero.name) {
+      if (sign < 0) damageHero(store.game, n)
+      else setHeroHp(store.game, g.hero.hp + n)
+    } else setTokenHp(store.game, t.id, t.hp + sign * n)
+    store.changed()
+  }
+  function menuCond(v: string) {
+    if (!menuTok) return
+    menuTok.cond = v.slice(0, 120)
+    const m = g.party.find((p) => p.id === menuTok!.id)
+    if (m) m.cond = menuTok.cond
+    store.changed()
+  }
+  function menuHide() {
+    if (!menuTok) return
+    menuTok.hidden = !menuTok.hidden || undefined
+    store.changed()
+  }
+  function menuRemove() {
+    if (!menuTok) return
+    if (!menuDel) {
+      menuDel = true
+      return
+    }
+    addLog(store.game, `${menuTok.name} е махнат от картата`)
+    store.game.battle.tokens = g.battle.tokens.filter((t) => t.id !== menuTok!.id)
+    menu = null
+    store.changed()
+  }
+
   function tokenKey(e: KeyboardEvent, t: Token) {
     const d = ({ ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] } as Record<string, number[]>)[e.key]
     if (!d) return
@@ -281,6 +338,10 @@
       <div class="grid" style="background-size:{cal.grid}px {cal.grid}px;background-position:{cal.ox}px {cal.oy}px"></div>
     {/if}
     <svg width={size.w} height={size.h} viewBox="0 0 {size.w} {size.h}">
+      {#each reach as [cx, cy] (cx + ',' + cy)}
+        {@const [rx, ry] = cellPx(cx, cy)}
+        <rect class="reach" x={rx} y={ry} width={cal.grid} height={cal.grid} />
+      {/each}
       {#each g.battle.areas as a (a.id)}
         {@const s = shape(a)}
         {#if s.kind === 'circle'}<circle class="area" cx={s.cx} cy={s.cy} r={s.r} style="stroke-width:{cal.grid * 0.05}" />{:else}<polygon class="area" points={pts(s.points)} style="stroke-width:{cal.grid * 0.05}" />{/if}
@@ -322,6 +383,8 @@
         onpointermove={(e) => tokenMove(e, t)}
         onpointerup={() => tokenUp(t)}
         onkeydown={(e) => tokenKey(e, t)}
+        oncontextmenu={(e) => tokenMenu(e, t)}
+        title="{t.name}: {t.hp}/{t.maxHp} HP{t.cond ? ' · ' + t.cond : ''}{t.speed ? ` · ${Math.max(0, t.speed - t.moved)} от ${t.speed} фута движение` : ''} (десен бутон: меню)"
       >
         {#if !(t.img && portraits[t.img])}{t.name.trim().slice(0, 2)}{/if}
         {#if typeof t.init === 'number'}<span class="ini">{t.init}</span>{/if}
@@ -330,6 +393,20 @@
       </div>
     {/each}
   </div>
+  {#if menu && menuTok}
+    <button class="scrim" aria-label="Затвори менюто" onpointerdown={(e) => e.stopPropagation()} onclick={() => (menu = null)} oncontextmenu={(e) => { e.preventDefault(); menu = null }}></button>
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div class="tmenu" style="left:{menu.x}px;top:{menu.y}px" role="menu" tabindex="-1" aria-label="Жетон {menuTok.name}" onpointerdown={(e) => e.stopPropagation()} onwheel={(e) => e.stopPropagation()}>
+      <b>{menuTok.name}</b> <span class="muted">{menuTok.hp}/{menuTok.maxHp} HP</span>
+      <div class="r"><input type="number" min="0" bind:value={menuAmt} aria-label="Колко" /><button class="d" onclick={() => menuHp(-1)}>Щета</button><button class="h" onclick={() => menuHp(1)}>Лек</button></div>
+      <input value={menuTok.cond} placeholder="състояния: отровен, повален…" aria-label="Състояния" onchange={(e) => menuCond(e.currentTarget.value)} />
+      <div class="r">
+        <button onclick={menuHide}>{menuTok.hidden ? 'Покажи' : 'Скрий'}</button>
+        {#if menuTok.kind !== 'pc'}<button class="d" onclick={menuRemove}>{menuDel ? 'Сигурен ли си?' : 'Махни'}</button>{/if}
+        <button onclick={() => (menu = null)}>Готово</button>
+      </div>
+    </div>
+  {/if}
   {#if fog.on || fogDrag}
     <svg class="fog" width={size.w} height={size.h} viewBox="0 0 {size.w} {size.h}" style="transform:translate({view.x}px,{view.y}px) scale({view.s})">
       <defs>
@@ -397,6 +474,15 @@
   .fog { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; overflow: visible; }
   .fogsel { fill: rgba(127,178,232,.18); stroke: var(--blue); stroke-dasharray: 8 6; }
   .fogsel.hide { fill: rgba(0,0,0,.4); stroke: #888; }
+  :global(rect.reach) { fill: rgba(79, 176, 124, .16); stroke: rgba(79, 176, 124, .35); stroke-width: 1; pointer-events: none; }
+  .scrim { position: fixed; inset: 0; z-index: 30; background: transparent; border: 0; }
+  .tmenu { position: fixed; z-index: 31; width: 230px; display: grid; gap: 6px; background: var(--bg-2); border: 1px solid #6b5426; border-radius: 10px; padding: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, .55); font-size: 14px; }
+  .tmenu b { font: 700 15px var(--sc); color: var(--gold); }
+  .tmenu .r { display: flex; gap: 4px; }
+  .tmenu input { min-height: 30px; width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 0 8px; color: var(--ink); }
+  .tmenu .r input { width: 64px; flex: none; }
+  .tmenu button { flex: 1; min-height: 30px; background: var(--bg-3); border: 1px solid var(--line); border-radius: 6px; color: var(--ink); font-size: 13px; }
+  .tmenu .d { border-color: #7a3028; } .tmenu .h { border-color: #2f5a42; }
   .tok.down { filter: grayscale(1) brightness(.6); }
   .tok.hid { opacity: .45; }
   .hp { position: absolute; left: 8%; right: 8%; bottom: -3px; height: 5px; background: #000; border-radius: 3px; overflow: hidden; }

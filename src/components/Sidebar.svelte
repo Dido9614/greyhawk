@@ -51,6 +51,8 @@
     <a href="#/table" class:cur={app.route.name === 'table'}>Маса</a>
     <a href="#/turn" class:cur={app.route.name === 'turn'}>Игра</a>
     <a href="#/maps" class:cur={app.route.name === 'maps'}>Карти</a>
+    <a href="#/book" class:cur={app.route.name === 'book'}>Хроника</a>
+    <a href="#/settings" class:cur={app.route.name === 'settings'}>Настройки</a>
   </div>
 
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

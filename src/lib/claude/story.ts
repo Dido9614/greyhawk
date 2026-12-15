@@ -134,3 +134,39 @@ export function replaceTurn(md: string, n: number, change: { dm?: string; player
     })
     .join('')
 }
+
+export interface SessionGroup {
+  /** Session number, from 1. */
+  n: number
+  turns: StoryTurn[]
+  /** Date of the first turn ("14 декември 2026"). */
+  day: string
+}
+
+const dayOf = (when: string) => when.split(/[,·]/)[0].replace(/\s*г\.?\s*(в\s*)?\d{1,2}:\d{2}.*$/, '').replace(/\s+\d{1,2}:\d{2}.*$/, '').trim()
+
+/**
+ * Turns grouped by session: by the turn numbers where sessions ended, when known;
+ * before the first known end (or without any), one group per day of play.
+ */
+export function groupSessions(turns: StoryTurn[], ends: number[] = []): SessionGroup[] {
+  const out: SessionGroup[] = []
+  let cur: StoryTurn[] = []
+  let lastDay = ''
+  const sorted = [...ends].sort((a, b) => a - b)
+  const push = () => {
+    if (cur.length) out.push({ n: out.length + 1, turns: cur, day: dayOf(cur[0].when) })
+    cur = []
+  }
+  for (const t of turns) {
+    const known = sorted.length > 0 && t.n <= sorted.at(-1)!
+    const day = dayOf(t.when)
+    // Without a known end here, a new day of play starts a new session.
+    if (!known && cur.length && day && lastDay && day !== lastDay && !(sorted.length && cur[0].n <= sorted.at(-1)!)) push()
+    cur.push(t)
+    lastDay = day
+    if (sorted.includes(t.n)) push()
+  }
+  push()
+  return out
+}

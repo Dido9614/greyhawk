@@ -2,6 +2,28 @@
   import { app } from '../lib/app.svelte'
   import { buildTree } from '../lib/tree'
   import { noteHref } from '../lib/vault/render'
+  import { dateText, moons } from '../lib/game/extras'
+  import { levelProgress } from '../lib/game/state'
+  import { parseStory, STORY_PATH } from '../lib/claude/story'
+  import { stripStateBlocks } from '../lib/claude/apply'
+  import { cleanText } from '../lib/claude/prompt'
+
+  // Dashboard: the game as it stands and the last thing that happened.
+  const game = $derived(app.game && app.game.status !== 'loading' && app.game.status !== 'error' ? app.game.game : null)
+  let lastTurn = $state<{ player: string; dm: string; when: string } | null>(null)
+  $effect(() => {
+    vault.source
+      .readText(STORY_PATH)
+      .then((t) => {
+        const last = parseStory(t).at(-1)
+        lastTurn = last ? { player: last.player, dm: cleanText(stripStateBlocks(last.dm)).replace(/(\n\s*\d+\.\s[^\n]*)+\s*$/, '').replace(/\n+/g, ' ').slice(0, 280), when: last.when } : null
+      })
+      .catch(() => (lastTurn = null))
+  })
+  function memory(body: string): string[] {
+    const m = /^## Памет[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(body)
+    return m ? m[1].split('\n').map((l) => l.replace(/^[-*]\s*/, '').replace(/\*\*/g, '').replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2').trim()).filter(Boolean).slice(0, 4) : []
+  }
 
   const vault = $derived(app.vault!)
   const tree = $derived(buildTree(vault.notes.values()))
@@ -48,11 +70,31 @@
         <h2><a href={noteHref(s.path)}>{s.title}</a></h2>
         {#if scene(s.body)}<p class="scene">{scene(s.body)}</p>{/if}
         {#if stateLine(s.body)}<p class="state">{stateLine(s.body)}</p>{/if}
+        {#if game}
+          {@const lp = levelProgress(game.hero)}
+          <p class="stats">
+            <span><b>{game.hero.name}</b> · ниво {lp.level} · {game.hero.hp}/{game.hero.maxHp} HP · {game.hero.xp ?? 0} XP</span>
+            {#if game.party.length}<span>С него: {game.party.map((m) => m.name).join(', ')}</span>{/if}
+            {#if game.date}<span>{dateText(game.date)} · Луна {moons(game.date).luna}</span>{/if}
+            {#if game.objective}<span>Цел: {game.objective}</span>{/if}
+            {#if game.quests.filter((q) => !q.done).length}<span>Отворени куестове: {game.quests.filter((q) => !q.done).length}</span>{/if}
+          </p>
+        {/if}
+        {#if memory(s.body).length}<ul class="mem">{#each memory(s.body) as l, i (i)}<li>{l}</li>{/each}</ul>{/if}
+        {#if lastTurn}
+          <div class="last">
+            <span class="lt">Последно · {lastTurn.when}</span>
+            <p class="lp">— {lastTurn.player}</p>
+            <p>{lastTurn.dm}{lastTurn.dm.length >= 280 ? '…' : ''}</p>
+          </div>
+        {/if}
       </div>
       <div class="acts">
-        <a class="btn primary" href="#/table">Към масата</a>
-        <a class="btn" href={noteHref(s.path)}>Дневник</a>
-        <a class="btn" href="#/turn">Играй</a>
+        <a class="btn primary big" href="#/turn">▶ Продължи играта</a>
+        <a class="btn" href={noteHref(s.path)}>Соло дневник</a>
+        <a class="btn" href="#/book">Хроника</a>
+        <a class="btn" href="#/table">Пълна маса</a>
+        <a class="btn" href="#/settings">Настройки</a>
       </div>
     </section>
   {/each}
@@ -94,14 +136,22 @@
   .home { max-width: 1100px; margin: 0 auto; padding: 24px clamp(16px, 4vw, 40px) 64px; display: grid; gap: 28px; }
   .hero h1 { font: 700 clamp(34px, 6vw, 52px)/1.05 var(--sc); color: var(--gold); margin: 4px 0 0; }
   .kicker { margin: 0; color: var(--ink-3); font-size: 14px; }
-  .solo { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; align-items: end; background: var(--page); color: var(--page-ink); border-radius: 10px; padding: 22px 24px; box-shadow: 0 0 0 1px #3a3229; }
+  .solo { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; align-items: start; background: var(--page); color: var(--page-ink); border-radius: 10px; padding: 22px 24px; box-shadow: 0 0 0 1px #3a3229; }
   .solo > div:first-child { flex: 1 1 420px; }
   .solo .tag { margin: 0; font: 700 13px var(--sans); color: #8a3b12; }
   .solo h2 { font: 700 28px/1.1 var(--sc); margin: 2px 0 8px; }
   .solo h2 a { color: #3b2a17; text-decoration: none; }
   .scene { font: 18px/1.5 var(--serif); margin: 0 0 6px; }
   .state { font-size: 14px; color: var(--page-ink-2); margin: 0; }
-  .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .acts { display: flex; gap: 8px; flex-wrap: wrap; align-self: start; flex-direction: column; min-width: 200px; }
+  .acts .big { min-height: 52px; font-size: 18px; font-weight: 700; justify-content: center; }
+  .stats { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 10px 0 0; font-size: 14px; color: var(--page-ink-2); }
+  .stats b { color: #3b2a17; }
+  .mem { margin: 10px 0 0; padding-left: 18px; font-size: 14px; color: var(--page-ink); display: grid; gap: 2px; }
+  .last { margin-top: 12px; padding: 10px 14px; border-left: 3px solid #8a5a14; background: #ebdfc3; border-radius: 0 8px 8px 0; }
+  .last p { margin: 4px 0 0; font: 15px/1.5 var(--serif); }
+  .lt { font: 700 11px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: #8a3b12; }
+  .lp { font-style: italic; color: var(--page-ink-2); }
   .acts .btn:not(.primary) { background: #e6d8b8; color: #3b2a17; border-color: #cdb98f; }
   .acts a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   .sh { font: 700 20px var(--sc); color: var(--ink); margin: 0 0 12px; }

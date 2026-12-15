@@ -219,6 +219,8 @@ export interface GameState {
   factions?: Record<string, Faction>
   /** Reveal the fog around the hero automatically, radius in feet (0 = off). */
   fogAuto?: number
+  /** Number of the last story turn of every finished session. */
+  sessionEnds?: number[]
 }
 
 export interface Faction {
@@ -430,6 +432,7 @@ export function parseGame(text: string): GameState {
         }
       : {}),
     ...(typeof raw.fogAuto === 'number' && raw.fogAuto > 0 ? { fogAuto: raw.fogAuto } : {}),
+    ...(Array.isArray(raw.sessionEnds) ? { sessionEnds: (raw.sessionEnds as unknown[]).filter((x): x is number => typeof x === 'number').sort((x, y) => x - y) } : {}),
     ...(raw.downtime && typeof raw.downtime === 'object' ? { downtime: parseDowntime(raw.downtime as Partial<Downtime>) } : {}),
     ...(raw.travel && typeof raw.travel === 'object'
       ? { travel: { on: (raw.travel as Travel).on === true, day: Math.max(1, num((raw.travel as Travel).day, 1)), dest: str((raw.travel as Travel).dest), ...(typeof (raw.travel as Travel).table === 'string' ? { table: (raw.travel as Travel).table } : {}) } }
