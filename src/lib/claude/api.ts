@@ -20,8 +20,12 @@ export const MODELS: ModelInfo[] = [
 ]
 
 export interface Usage {
+  /** All input tokens (uncached + written to the cache + read from it). */
   input: number
   output: number
+  /** Of `input`: read from the prompt cache (cost a tenth) and written to it (cost 1.25×). */
+  cacheRead?: number
+  cacheWrite?: number
 }
 
 export interface ApiSettings {
@@ -56,7 +60,10 @@ export function saveSettings(v: ApiSettings) {
 
 export function cost(u: Usage, model: string): number {
   const m = MODELS.find((x) => x.id === model) ?? MODELS[0]
-  return (u.input * m.inPerM + u.output * m.outPerM) / 1_000_000
+  const read = u.cacheRead ?? 0
+  const write = u.cacheWrite ?? 0
+  const plain = Math.max(0, u.input - read - write)
+  return ((plain + write * 1.25 + read * 0.1) * m.inPerM + u.output * m.outPerM) / 1_000_000
 }
 
 /** Spending tracked in this browser, per calendar month. */
@@ -102,6 +109,13 @@ export interface CallOptions {
   model: string
   system: string
   user: string
+  /**
+   * Context that rarely changes (notes, memory). Sent before `user` as its own cached block,
+   * so following turns read it from the cache.
+   */
+  context?: string
+  /** Called before a retry after a lost connection or a busy server (attempt 2, 3…). */
+  onRetry?: (attempt: number, why: string) => void
   /** Earlier part of the answer, when asking Claude to continue a reply that was cut off. */
   partial?: string
   /** What to ask after `partial` (default: continue where you stopped). */
@@ -112,8 +126,39 @@ export interface CallOptions {
   fetchImpl?: typeof fetch
 }
 
-/** Streams one reply. Resolves with the whole text and the token counts. */
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((ok, no) => {
+    const t = setTimeout(ok, ms)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(t)
+      no(new DOMException('aborted', 'AbortError'))
+    })
+  })
+
+/** Waits before retry n (1, 2): about 1.5 s, then 5 s. */
+export let RETRY_WAIT = [1500, 5000]
+export function setRetryWait(ms: number[]) {
+  RETRY_WAIT = ms
+}
+
+/**
+ * Streams one reply, retrying (up to 3 tries) when the connection fails or Claude is busy before any text came.
+ * A reply cut off by a lost connection comes back with stopReason "cut" so the caller can continue it.
+ */
 export async function callClaude(o: CallOptions): Promise<{ text: string; usage: Usage; stopReason: string }> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await callOnce(o)
+    } catch (e) {
+      const retry = e instanceof ApiError && (e.kind === 'busy' || e.kind === 'network') && attempt <= RETRY_WAIT.length && !o.signal?.aborted
+      if (!retry) throw e
+      o.onRetry?.(attempt + 1, (e as ApiError).message)
+      await sleep(RETRY_WAIT[attempt - 1], o.signal)
+    }
+  }
+}
+
+async function callOnce(o: CallOptions): Promise<{ text: string; usage: Usage; stopReason: string }> {
   const f = o.fetchImpl ?? fetch
   let res: Response
   try {
@@ -133,11 +178,11 @@ export async function callClaude(o: CallOptions): Promise<{ text: string; usage:
         system: [{ type: 'text', text: o.system, cache_control: { type: 'ephemeral' } }],
         messages: o.partial
           ? [
-              { role: 'user', content: o.user },
+              { role: 'user', content: userContent(o) },
               { role: 'assistant', content: o.partial },
               { role: 'user', content: o.followUp ?? 'Отговорът ти се прекъсна. Продължи точно от мястото, където спря, без да повтаряш написаното и без въведение.' },
             ]
-          : [{ role: 'user', content: o.user }],
+          : [{ role: 'user', content: userContent(o) }],
       }),
     })
   } catch (e) {
@@ -153,7 +198,16 @@ export async function callClaude(o: CallOptions): Promise<{ text: string; usage:
   const usage: Usage = { input: 0, output: 0 }
   let stopReason = ''
   for (;;) {
-    const { value, done } = await reader.read()
+    let chunk: ReadableStreamReadResult<Uint8Array>
+    try {
+      chunk = await reader.read()
+    } catch (e) {
+      if ((e as Error)?.name === 'AbortError') throw e
+      // The connection dropped mid-reply: keep what came; the caller continues it.
+      if (text) return { text, usage, stopReason: 'cut' }
+      throw new ApiError('Връзката с Claude прекъсна. Опитай пак.', 'network')
+    }
+    const { value, done } = chunk
     if (done) break
     buf += dec.decode(value, { stream: true })
     let nl: number
@@ -175,6 +229,8 @@ export async function callClaude(o: CallOptions): Promise<{ text: string; usage:
       if (ev.type === 'message_start') {
         const u = ev.message?.usage ?? {}
         usage.input = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0)
+        usage.cacheRead = u.cache_read_input_tokens ?? 0
+        usage.cacheWrite = u.cache_creation_input_tokens ?? 0
       } else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
         text += ev.delta.text
         if (!o.followUp) o.onText?.((o.partial ?? '') + text)
@@ -186,7 +242,17 @@ export async function callClaude(o: CallOptions): Promise<{ text: string; usage:
       }
     }
   }
+  if (!stopReason && text) stopReason = 'cut'
   return { text, usage, stopReason }
+}
+
+/** The user turn: the cached context block (when there is one) and then the rest. */
+function userContent(o: CallOptions): string | { type: 'text'; text: string; cache_control?: { type: 'ephemeral' } }[] {
+  if (!o.context?.trim()) return o.user
+  return [
+    { type: 'text', text: o.context, cache_control: { type: 'ephemeral' } },
+    { type: 'text', text: o.user },
+  ]
 }
 
 /** Calls Claude and, if the answer hits the length limit, asks it to continue (up to `rounds` times). */
@@ -194,11 +260,19 @@ export async function callClaudeWhole(o: CallOptions, rounds = 2): Promise<{ tex
   let r = await callClaude(o)
   let text = r.text
   const usage = { ...r.usage }
-  for (let i = 0; i < rounds && r.stopReason === 'max_tokens'; i++) {
+  // Continue an answer cut by the length limit, or by a lost connection (then a few more tries).
+  let cuts = 0
+  for (let i = 0; (r.stopReason === 'max_tokens' && i < rounds) || (r.stopReason === 'cut' && cuts < 3); i++) {
+    if (r.stopReason === 'cut') {
+      cuts++
+      o.onRetry?.(cuts + 1, 'Връзката прекъсна по средата на отговора. Продължавам от там.')
+    }
     r = await callClaude({ ...o, partial: text })
     text += r.text
     usage.input += r.usage.input
     usage.output += r.usage.output
+    usage.cacheRead = (usage.cacheRead ?? 0) + (r.usage.cacheRead ?? 0)
+    usage.cacheWrite = (usage.cacheWrite ?? 0) + (r.usage.cacheWrite ?? 0)
   }
   return { text, usage, stopReason: r.stopReason }
 }

@@ -19,6 +19,7 @@
   import { rolls } from '../lib/rolls.svelte'
   import { toasts, toastKind } from '../lib/toast.svelte'
   import { groupSessions } from '../lib/claude/story'
+  import { areasOf, areaText, findArea, mapSource, rumorsIn, sameRumor } from '../lib/game/adventure'
   import { cleanText } from '../lib/claude/prompt'
   import { findMap, linkNotes, mapChoices, mapName, srdRefs } from '../lib/game/srd'
   import { crOf, downtimeNote, encounterTables, gearOf, regionFor, seasonOfMonth, SEASONS, travelDay, type Season } from '../lib/game/travel'
@@ -143,6 +144,48 @@
   const hits = $derived(q.trim().length > 1 ? vault.find(q, 6).filter((h) => !listed.includes(h.id)) : [])
 
   const diff = $derived(store && store.game.battle.tokens.some((t) => t.kind === 'foe' && t.hp > 0 && !t.hidden) ? difficulty(store.game, vault, levelProgress(store.game.hero).level) : null)
+  // The adventure the map on the table comes from, and its room key.
+  const adv = $derived.by(() => {
+    const src = store ? mapSource(vault, store.game.battle.map) : null
+    const note = src ? vault.notes.get(src.path) : undefined
+    if (!src || !note) return null
+    const areas = areasOf(note, src.at)
+    return areas.length ? { note, areas } : null
+  })
+  const curArea = $derived(adv ? findArea(adv.areas, store?.game.area) : undefined)
+  const adventure = $derived(
+    adv
+      ? {
+          title: adv.note.title,
+          areas: adv.areas.map((a) => `${a.id}. ${a.name}`).join(' · '),
+          ...(curArea ? { area: { name: `${curArea.id}. ${curArea.name}`, text: areaText(adv.note, curArea) } } : {}),
+        }
+      : undefined,
+  )
+  function setArea(id: string) {
+    if (!store) return
+    if (id) store.game.area = id
+    else delete store.game.area
+    store.changed()
+  }
+  // Rumours from the adventure and the notes of this turn that the hero has not heard yet.
+  const rumorPool = $derived.by(() => {
+    const heard = store?.game.rumors ?? []
+    const notes = [adv?.note, ...chosen.map((p) => vault.notes.get(p))].filter((n): n is NonNullable<typeof n> => !!n)
+    const out: string[] = []
+    for (const n of new Set(notes)) for (const r of rumorsIn(n)) if (!heard.some((h) => sameRumor(h.text, r.text)) && !out.some((o) => sameRumor(o, r.text))) out.push(r.text)
+    return out.slice(0, 4)
+  })
+  function forgetRumor(i: number) {
+    if (!store?.game.rumors) return
+    store.game.rumors = store.game.rumors.filter((_, k) => k !== i)
+    store.changed()
+  }
+  function forgetNpc(name: string) {
+    if (!store?.game.npcs) return
+    delete store.game.npcs[name]
+    store.changed()
+  }
   const refs = $derived(
     store
       ? [
@@ -155,7 +198,7 @@
   )
   const maps = $derived(store ? mapChoices(store.game, vault).map(mapName) : [])
   const promptInput = $derived(
-    store ? { game: store.game, solo, notes: chosen.map((p) => vault.notes.get(p)!), journalTail: journalTail(journal), action, includeSecrets, lastReply: lastReplyContext(turns), refs, maps } : null,
+    store ? { game: store.game, solo, notes: chosen.map((p) => vault.notes.get(p)!), journalTail: journalTail(journal), action, includeSecrets, lastReply: lastReplyContext(turns), refs, maps, adventure, rumors: rumorPool } : null,
   )
   // Items, statblocks: link them to the vault's notes whenever something without a link appears.
   const linkSig = $derived(
@@ -171,6 +214,7 @@
       if (after !== linkSig) store!.changed()
     })
   })
+  const promptParts = $derived(promptInput ? buildPromptParts(promptInput) : null)
   const prompt = $derived(promptInput ? buildPrompt(promptInput) : '')
 
   // ---------- Direct line to Claude (API key in this browser) ----------
@@ -186,6 +230,7 @@
   /** Text of the reply shown while it streams: without the ```игра block. */
   const streamShown = $derived(streaming ? stripStateBlocks(streaming.text.split(/```[ \t]*(игра|json)/i)[0]) : '')
 
+  let retryMsg = $state('')
   async function sendToDm() {
     err = ''
     if (!action.trim()) {
@@ -198,12 +243,15 @@
     streaming = { player: action.trim(), text: '' }
     scrollDown()
     try {
+      retryMsg = ''
       const r = await callClaudeWhole({
         key: api.key,
         model: api.model,
         system: parts.system,
-        user: parts.user,
+        context: parts.context,
+        user: parts.volatile,
         signal: abort.signal,
+        onRetry: (n, why) => (retryMsg = `${why} Опит ${n}…`),
         onText: (t) => {
           if (streaming) streaming.text = t
           if (feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 200) scrollDown()
@@ -219,7 +267,8 @@
             key: api.key,
             model: api.model,
             system: parts.system,
-            user: parts.user,
+            context: parts.context,
+            user: parts.volatile,
             partial: text,
             followUp: 'Блокът ```игра в отговора ти липсва или е непълен. Изпрати само целия блок ```игра с промените от този ход, без друг текст.',
             maxTokens: 2000,
@@ -616,7 +665,8 @@
   function newDay() {
     if (!store || !tables) return
     const g = store.game
-    const t = (g.travel ??= { on: true, day: 1, dest: dest.trim() })
+    g.travel ??= { on: true, day: 1, dest: dest.trim() }
+    const t = g.travel
     t.on = true
     const reg = tables.regions.find((r) => r.name === region)
     const d = travelDay(tables, reg, season)
@@ -741,7 +791,8 @@
   const facHits = $derived(facQ.trim().length > 1 ? factions.filter((f) => f.name.toLowerCase().includes(facQ.trim().toLowerCase()) && !store?.game.factions?.[f.name]).slice(0, 6) : [])
   function addFaction(f: { name: string; path: string; heading?: string }) {
     if (!store) return
-    ;(store.game.factions ??= {})[f.name] = { rep: 0, path: f.path, ...(f.heading ? { heading: f.heading } : {}) }
+    store.game.factions ??= {}
+    store.game.factions[f.name] = { rep: 0, path: f.path, ...(f.heading ? { heading: f.heading } : {}) }
     facQ = ''
     store.changed()
   }
@@ -1052,7 +1103,7 @@
 
       <div class="composer">
         {#if streaming}
-          <div class="row"><span class="small">Разказвачът пише…</span><button class="btn" onclick={() => abort?.abort()}>Спри</button></div>
+          <div class="row"><span class="small">{retryMsg || 'Разказвачът пише…'}</span><button class="btn" onclick={() => abort?.abort()}>Спри</button></div>
         {:else if step === 'write'}
           {#if othersTurn && direct}
             <div class="others">
@@ -1093,7 +1144,7 @@
             {/if}
             <span class="grow"></span>
             {#if direct}
-              <span class="muted small">≈ {estimateTokens(prompt).toLocaleString('bg-BG')} ток.{lastCost !== null ? ` · ход ≈ $${lastCost.toFixed(3)}` : ''} · месец ≈ ${monthly.usd.toFixed(2)}</span>
+              <span class="muted small">≈ {estimateTokens(prompt).toLocaleString('bg-BG')} ток.{promptParts && estimateTokens(promptParts.context) > 1000 ? ` (${Math.round((100 * estimateTokens(promptParts.context)) / Math.max(1, estimateTokens(prompt)))}% кеширани)` : ''}{lastCost !== null ? ` · ход ≈ $${lastCost.toFixed(3)}` : ''} · месец ≈ ${monthly.usd.toFixed(2)}</span>
             {:else if !api.key}
               <button class="btn connect" onclick={() => (settingsOpen = true)}>Свържи Claude директно</button>
             {:else}
@@ -1140,6 +1191,13 @@
       <div class="maphead">
         <span class="mapname">{g.battle.map ? g.battle.map.split('/').pop()!.replace(/\.\w+$/, '') : 'Без карта'}</span>
         {#if order.length}<span class="round">Рунд {g.battle.round}</span>{/if}
+        {#if adv}
+          <select class="areasel" value={curArea?.id ?? ''} onchange={(e) => setArea(e.currentTarget.value)} aria-label="Зона на картата" title="Ключ на картата от „{adv.note.title}“">
+            <option value="">Зона: —</option>
+            {#each adv.areas as a (a.id)}<option value={a.id}>{a.id}. {a.name}</option>{/each}
+          </select>
+          <a class="icon" href={noteHref(adv.note.path, curArea ? `${curArea.id}. ${curArea.name}` : undefined)} title="Приключението: {adv.note.title}" aria-label="Приключението">📖</a>
+        {/if}
         <span class="grow"></span>
         {#if showMap}<button class="icon" onclick={() => mapRef?.fitView()} title="Цялата карта" aria-label="Цялата карта">⤢</button>{/if}
         <a class="icon" href="#/table" title="Пълна маса: карти, мъгла, мрежа" aria-label="Пълна маса">⚙</a>
@@ -1225,6 +1283,14 @@
             {#each facHits as f (f.name)}<button class="hit" onclick={() => addFaction(f)}>{f.name}</button>{/each}
           </section>
           <section>
+            <h3>Слухове</h3>
+            {#if g.rumors?.length}
+              <ul class="quests">{#each g.rumors as r, i (i)}<li><span aria-hidden="true">❝</span> {r.text} <button class="link small" onclick={() => forgetRumor(i)} aria-label="Махни слуха">✕</button></li>{/each}</ul>
+            {:else}
+              <p class="muted small">Още не си чул слухове. ДМ-ът ги пуска в разговорите от бележките на приключението{rumorPool.length ? ` (има ${rumorPool.length} за чуване тук)` : ''}.</p>
+            {/if}
+          </section>
+          <section>
             <h3>Хроника</h3>
             {#if journal.trim()}<pre class="journal">{journalTail(journal, 3, 900).replace(/^### /gm, '— ').replace(/\*\*/g, '')}</pre>{:else}<p class="muted small">Празна.</p>{/if}
             <a class="small" href={noteHref(JOURNAL_PATH)}>Цялата хроника</a>
@@ -1232,6 +1298,18 @@
         {:else if tab === 'party'}
           <HeroPanel {store} onimport={() => (importing = true)} onevent={addToAction} />
           <PartyPanel {store} oncenter={centerOn} />
+          <section class="npcmem">
+            <h3>Какво помнят NPC-тата</h3>
+            {#each Object.entries(g.npcs ?? {}) as [name, m] (name)}
+              {@const path = vault.resolve(name)}
+              <div class="nm">
+                <div class="nh">{#if path}<a href={noteHref(path)}>{name}</a>{:else}<b>{name}</b>{/if}{#if m.att}<span class="att">{m.att}</span>{/if}<button class="link small" onclick={() => forgetNpc(name)} aria-label="Забрави {name}">✕</button></div>
+                {#if m.notes.length}<ul>{#each m.notes as n, i (i)}<li>{n}</li>{/each}</ul>{/if}
+              </div>
+            {:else}
+              <p class="muted small">ДМ-ът записва тук какво мислят и помнят важните NPC-та за {h?.name}: обещания, услуги, обиди.</p>
+            {/each}
+          </section>
         {:else if tab === 'sheet'}
           <SheetPanel {store} onroll={rollSheet} onuse={(t) => addToAction(t)} onnote={(p) => { if (!manual.includes(p)) manual = [...manual, p] }} ontemplate={startTemplate} />
         {:else if tab === 'combat'}
@@ -1508,6 +1586,12 @@
     .panel { overflow: visible; }
   }
   .warn { color: #e0b040; }
+  .areasel { max-width: 220px; min-height: 30px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; color: var(--ink); font-size: 13px; }
+  .npcmem { margin-top: 12px; }
+  .npcmem .nm { border-bottom: 1px solid var(--line); padding: 6px 0; font-size: 14px; }
+  .npcmem .nh { display: flex; gap: 8px; align-items: baseline; }
+  .npcmem .att { color: var(--ink-3); font-size: 13px; font-style: italic; flex: 1; }
+  .npcmem ul { margin: 4px 0 0; padding-left: 18px; color: var(--ink-2); font-size: 13px; }
   .main { position: relative; }
   .feed > .tobottom { position: sticky; z-index: 4; bottom: 8px; width: auto; align-self: center; margin-top: auto; background: var(--bg-3); border: 1px solid #6b5426; color: var(--gold); border-radius: 999px; padding: 6px 14px; box-shadow: 0 4px 14px rgba(0, 0, 0, .5); }
   .tobottom.live { background: #4a3a17; }

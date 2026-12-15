@@ -221,6 +221,19 @@ export interface GameState {
   fogAuto?: number
   /** Number of the last story turn of every finished session. */
   sessionEnds?: number[]
+  /** The numbered area of the adventure map the hero is in ("5"). */
+  area?: string
+  /** What NPCs remember of the hero, by name. */
+  npcs?: Record<string, NpcMemory>
+  /** Rumours the hero has heard. */
+  rumors?: { text: string; src?: string }[]
+}
+
+export interface NpcMemory {
+  /** Attitude in a few words ("уважава го", "подозрителна"). */
+  att?: string
+  /** Facts and promises, newest last (at most 8). */
+  notes: string[]
 }
 
 export interface Faction {
@@ -432,6 +445,17 @@ export function parseGame(text: string): GameState {
         }
       : {}),
     ...(typeof raw.fogAuto === 'number' && raw.fogAuto > 0 ? { fogAuto: raw.fogAuto } : {}),
+    ...(typeof raw.area === 'string' && raw.area ? { area: raw.area } : {}),
+    ...(raw.npcs && typeof raw.npcs === 'object'
+      ? {
+          npcs: Object.fromEntries(
+            Object.entries(raw.npcs as Record<string, Partial<NpcMemory>>)
+              .filter(([k, v]) => k && v && typeof v === 'object')
+              .map(([k, v]) => [k, { ...(typeof v.att === 'string' && v.att ? { att: v.att } : {}), notes: Array.isArray(v.notes) ? v.notes.filter((x) => typeof x === 'string').slice(-8) : [] }]),
+          ),
+        }
+      : {}),
+    ...(Array.isArray(raw.rumors) ? { rumors: (raw.rumors as { text?: unknown; src?: unknown }[]).filter((r) => r && typeof r.text === 'string').map((r) => ({ text: r.text as string, ...(typeof r.src === 'string' ? { src: r.src } : {}) })) } : {}),
     ...(Array.isArray(raw.sessionEnds) ? { sessionEnds: (raw.sessionEnds as unknown[]).filter((x): x is number => typeof x === 'number').sort((x, y) => x - y) } : {}),
     ...(raw.downtime && typeof raw.downtime === 'object' ? { downtime: parseDowntime(raw.downtime as Partial<Downtime>) } : {}),
     ...(raw.travel && typeof raw.travel === 'object'
@@ -494,7 +518,8 @@ export function damageHero(g: GameState, amount: number) {
   const h = g.hero
   if (amount > 0 && h.hp === 0) {
     // Damage at 0 HP is a failed death save.
-    const d = (h.death ??= { s: 0, f: 0 })
+    h.death ??= { s: 0, f: 0 }
+    const d = h.death
     d.f = Math.min(3, d.f + 1)
     addLog(g, `${h.name}: щета при 0 HP, провал на спасяване срещу смърт (${d.f}/3)`)
     return
@@ -767,7 +792,8 @@ export function levelProgress(h: Hero): { level: number; xpLevel: number; next: 
 /** Applies one death save roll (the d20 result). Returns what happened, in a short sentence. */
 export function deathSave(g: GameState, d20roll: number): string {
   const h = g.hero
-  const d = (h.death ??= { s: 0, f: 0 })
+  h.death ??= { s: 0, f: 0 }
+  const d = h.death
   let text: string
   if (d20roll === 20) {
     h.hp = 1

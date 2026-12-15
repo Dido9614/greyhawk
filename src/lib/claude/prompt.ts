@@ -163,6 +163,9 @@ export const SCHEMA = `{
   "time": { "days": 1 },
   "clues": ["няколко думи от уликата, която героят току-що откри"],
   "factions": { "Гилдия на крадците": { "rep": -1, "why": "видяха го да предава техен човек" } },
+  "area": "5",
+  "npc": { "Капитан Валмарк": { "att": "уважава го", "note": "Балмонд обеща да намери Учителя" } },
+  "rumors": ["В Солтмарш говорят, че в стария имот на алхимика светят призрачни светлини"],
   "downtime": { "mop": 3, "days": 2, "training": { "name": "Език: дворфски", "done": 4, "total": 10 } },
   "tokens": { "<id>": { "x": 5, "y": 4, "hp": 3, "cond": "повален", "hidden": false } },
   "join": [ { "id": "valmark", "name": "Капитан Валмарк", "role": "човек, войн", "hp": 20, "ac": 16 } ],
@@ -194,10 +197,31 @@ export interface PromptInput {
   refs?: { title: string; text: string }[]
   /** Battle maps the DM may switch to (file names). */
   maps?: string[]
+  /** The adventure the map on the table comes from: its room key, and the area the hero is in. */
+  adventure?: { title: string; areas: string; area?: { name: string; text: string } }
+  /** Rumours from the notes the hero has not heard yet (the DM may drop them in talk). */
+  rumors?: string[]
+}
+
+/** NPC memories worth sending: companions, and NPCs named in the scene, the move or the last reply. */
+export function npcMemory(i: Pick<PromptInput, 'game' | 'action' | 'lastReply'>, scene = ''): string {
+  const all = Object.entries(i.game.npcs ?? {})
+  if (!all.length) return ''
+  const hay = `${i.action} ${i.lastReply ?? ''} ${scene} ${i.game.party.map((m) => m.name).join(' ')}`.toLowerCase()
+  const word = (name: string) => name.split(/\s+/).filter((w) => w.length >= 3)
+  const pick = all.filter(([name]) => word(name).some((w) => hay.includes(w.toLowerCase())))
+  return pick
+    .slice(0, 8)
+    .map(([name, m]) => `- ${name}${m.att ? ` (${m.att})` : ''}: ${m.notes.slice(-4).join('; ') || 'без бележки'}`)
+    .join('\n')
 }
 
 /** The prompt split for the API: fixed instructions (system) and this turn's material (user). */
-export function buildPromptParts(i: PromptInput): { system: string; user: string } {
+/**
+ * The prompt in three parts: the system rules, the context that rarely changes during a scene (cached by the API,
+ * so later turns pay about a tenth for it), and what changes every turn.
+ */
+export function buildPromptParts(i: PromptInput): { system: string; context: string; volatile: string; user: string } {
   const secs = i.solo ? sections(i.solo.body) : new Map<string, string>()
   const heroSheet = cleanText(findSection(secs, 'Героят'))
   const rules = cleanText(findSection(secs, 'Правила на масата'))
@@ -216,27 +240,42 @@ export function buildPromptParts(i: PromptInput): { system: string; user: string
     `Правилата са D&D 2024 по SRD от трезора. Статблоковете на чудовищата на масата и правилата за снаряжението на героя (оръжия, майсторства, предмети) са в разделите „Статблок“ и „Снаряжение“ на хода: ползвай точно тях. За всеки нов враг или NPC за бой давай "stat" с точното английско име на статблока от Monster Manual 2024 (Bandit, Guard, Cultist, Goblin Warrior…); HP и инициативата сайтът взима от него, затова "hp" давай само ако се различава. Предметите в "gain" и "lose" пиши с английското SRD име (Potion of Healing, Rope, Shortsword), освен ако предметът е уникален за историята. Парите са промяна: "money": {"gp": -5}. Смени картата с "map" само с име от списъка „Карти“.`,
     `Заклинанията на героя: когато ги прави, той харчи клетка ("resources", напр. "Клетки 1-во ниво") и при концентрация сложи "hero.concentration" (null, когато свърши). При 0 HP героят хвърля спасявания срещу смърт сам; ти само разказваш. Пътуването ("travel") и престоят ("downtime") следвай по правилата от бележките, които идват с хода; сайтът сам тегли времето и случайните срещи от таблиците.`,
     `Времето: когато минава време (път, почивка, престой), пиши "time": {"days": N}; за точна дата "time": {"date": "4 Growfest 576"}. Дните на пътя сайтът брои сам. Луните (Луна и Селене) влияят на нощите, ликантропите и празниците. Когато героят открие тайна или улика от „Тайни и улики“, сложи няколко думи от нея в "clues". Репутацията с фракциите е от −3 до +3; сменяй я в "factions" (с име от бележките за гилдии и фракции) само след дела, за които фракцията научава. XP: не давай "xp" за победени врагове със статблок, сайтът го дава сам по статблоковете; "xp" е само за цели, куестове и находчивост.`,
+    `NPC-тата помнят: когато важен NPC промени отношението си към героя или научи, обещае или получи нещо, запиши го в "npc" (кратко "att" за отношението и една бележка "note"). Тези спомени идват обратно, щом NPC-то се появи. Когато героят чуе слух, сложи го в "rumors" с едно изречение.`,
     `Отношенията на спътниците към героя са от −3 (враждебен) до +3 (предан). Сменяй ги в "party" ("bond" и кратка причина "bondNote") само след решения, които имат значение за този спътник, и с най-много 1 на ход. При −2 и по-малко спътникът спори, не помага охотно и може да си тръгне ("leave"). При +2 и повече рискува за героя и споделя лични тайни.`,
     `Накрая добави блок \`\`\`игра с JSON само с това, което се промени (пропусни ненужните полета). Позициите са в квадрати (x — колона, y — ред). Схема:\n\`\`\`\n${SCHEMA}\n\`\`\``,
   )
   if (rules) system.push(`## Правила на масата\n${rules}`)
-  if (memory) out.push(`## Памет на ДМ-а (досега в кампанията)\n${memory}`)
-  out.push(`## Героят\n${heroSummary(i.game)}${heroSheet ? '\n' + heroSheet : ''}`)
+  // Rarely changes within a scene: cached.
+  const ctx: string[] = []
+  if (memory) ctx.push(`## Памет на ДМ-а (досега в кампанията)\n${memory}`)
+  if (heroSheet) ctx.push(`## Листът на героя\n${heroSheet}`)
+  if (npcs) ctx.push(`## NPC-та\n${npcs}`)
+  if (i.includeSecrets && (secrets || evil)) ctx.push(`## Само за ДМ\n${[secrets, evil && 'Ходове на злото:\n' + evil].filter(Boolean).join('\n')}`)
+  for (const n of i.notes) ctx.push(`## Бележка: ${n.title}\n${excerpt(n)}`)
+  if (i.maps?.length) ctx.push(`## Карти\n${i.maps.join(' · ')}`)
+  if (i.adventure) ctx.push(`## Ключ на картата (${i.adventure.title})\nЗоните на картата на масата: ${i.adventure.areas}\nКогато героят влезе в номерирана зона, сложи "area" с номера ѝ; текстът на зоната идва със следващия ход.`)
+  // Changes every turn.
+  out.push(`## Героят\n${heroSummary(i.game)}`)
   const party = partySummary(i.game)
   if (party) out.push(`## Групата (спътници)\n${party}`)
   out.push(`## Масата\n${tableSummary(i.game)}`)
   if (scene) out.push(`## Сцена\n${scene}`)
+  if (i.adventure?.area) out.push(`## Зона ${i.adventure.area.name} (където е героят; следвай я, без да издаваш скритото преди време)\n${i.adventure.area.text}`)
+  const mem = npcMemory(i, scene)
+  if (mem) out.push(`## Какво помнят NPC-тата\n${mem}`)
+  if (i.rumors?.length) out.push(`## Слухове, които героят още не е чул (пускай ги естествено в разговори)\n${i.rumors.map((r) => '- ' + r).join('\n')}`)
   if (i.journalTail.trim()) out.push(`## Хроника (последно)\n${i.journalTail.trim()}`)
-  if (npcs) out.push(`## NPC-та\n${npcs}`)
-  if (i.includeSecrets && (secrets || evil)) out.push(`## Само за ДМ\n${[secrets, evil && 'Ходове на злото:\n' + evil].filter(Boolean).join('\n')}`)
   for (const r of i.refs ?? []) out.push(`## ${r.title}\n${r.text}`)
-  if (i.maps?.length) out.push(`## Карти\n${i.maps.join(' · ')}`)
-  for (const n of i.notes) out.push(`## Бележка: ${n.title}\n${excerpt(n)}`)
   const last = i.game.log.slice(-6).map((e) => '- ' + e.text).join('\n')
   if (last) out.push(`## Последно на масата\n${last}`)
-  if (i.lastReply?.trim()) out.push(`## Предишният ход\n${i.lastReply.trim()}`)
+  if (i.lastReply?.trim()) {
+    const lr = i.lastReply.trim()
+    out.push(`## Предишният ход\n${lr.length > 1600 ? '…' + lr.slice(-1600) : lr}`)
+  }
   out.push(`## Ходът на играча\n${i.action.trim() || '(продължи сцената)'}`)
-  return { system: system.join('\n\n'), user: out.join('\n\n') }
+  const context = ctx.join('\n\n')
+  const volatile = out.join('\n\n')
+  return { system: system.join('\n\n'), context, volatile, user: [context, volatile].filter(Boolean).join('\n\n') }
 }
 
 /** The whole prompt as one text, for copying into a chat by hand. */

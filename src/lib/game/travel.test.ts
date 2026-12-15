@@ -206,3 +206,54 @@ describe('sessions in the story', () => {
     expect(groupSessions(turns)[0].day).toBe('14 декември 2026')
   })
 })
+
+import { areasOf as ao, areaText as atx, findArea as fa, mapKey as mk, mapSource as ms, rumorsIn as ri, sameRumor as sr } from './adventure'
+import { buildPromptParts as bpp, npcMemory as nm } from '../claude/prompt'
+describe('adventure room keys, rumours, NPC memory, cached context', () => {
+  const CH = `# Глава 4\n\n## Предистория\nТекст.\n\n## Слухове в Солтмарш\n| d6 | Слух |\n|---|---|\n| 1 | Казват, че призрачни светлини светят в имота на алхимика всяка нощ. |\n| 2 | Рибарите се кълнат, че виждат кораб без екипаж в мъглата. |\n\n## Състояние на кораба\n![[032-27-dm.webp]]\n\n![[033-27-pc.webp]]\n\n### Горна палуба\n#### 1. Главна палуба\nДъските са гнили. Двама паяци чакат.\n##### Съкровище\nСандък.\n#### 2. Олтар на Лолт\nЧерен олтар.\n### Долна палуба\n#### 3. Навигаторската стая\nКарти.\n\n## Смъртта на Императора\n#### 1. Движение\nДруго.\n`
+  const files = new Map<string, string | Blob>([['5. Приключения/С/4. Глава 4.md', CH], ['_Система/Assets/033-27-pc.webp', new Blob(['x'])]])
+  it('links the player map to the chapter and reads its numbered areas', async () => {
+    const v = await Vault.load(new MemorySource('a', files))
+    expect(mk('_Система/Assets/033-27-pc.webp')).toBe('27')
+    const src = ms(v, '_Система/Assets/033-27-pc.webp')!
+    expect(src.path).toBe('5. Приключения/С/4. Глава 4.md')
+    const note = v.notes.get(src.path)!
+    const areas = ao(note, src.at)
+    expect(areas.map((a) => `${a.id}. ${a.name}`)).toEqual(['1. Главна палуба', '2. Олтар на Лолт', '3. Навигаторската стая'])
+    const one = fa(areas, 'Зона 1')!
+    expect(atx(note, one)).toMatch(/^Дъските са гнили\. Двама паяци чакат\.\n#+ ?Съкровище\nСандък\.$|Дъските са гнили[\s\S]*Сандък/)
+    expect(atx(note, one)).not.toMatch(/Олтар/)
+    expect(ms(v, 'other/map.webp')).toBeNull()
+  })
+  it('reads rumours from tables and lists', async () => {
+    const v = await Vault.load(new MemorySource('a', files))
+    const r = ri(v.notes.get('5. Приключения/С/4. Глава 4.md')!)
+    expect(r.map((x) => x.text)).toEqual(['Казват, че призрачни светлини светят в имота на алхимика всяка нощ.', 'Рибарите се кълнат, че виждат кораб без екипаж в мъглата.'])
+    expect(sr('Казват, че призрачни светлини светят в имота на алхимика всяка нощ.', 'казват че призрачни светлини светят в имота на алхимика всяка нощ')).toBe(true)
+  })
+  it('the DM sets the area, NPC memories and heard rumours; the prompt sends what matters', () => {
+    const g = emptyGame()
+    applyChanges(g, { area: '2', npc: { 'Капитан Валмарк': { att: 'уважава го', note: 'Балмонд обеща да намери Учителя' } }, rumors: ['Кораб без екипаж се вижда в мъглата.'] })
+    applyChanges(g, { npc: { 'Капитан Валмарк': { note: 'дава му пропуск за кея' } }, rumors: ['кораб без екипаж се вижда в мъглата'] })
+    expect(g.area).toBe('2')
+    expect(g.npcs!['Капитан Валмарк']).toEqual({ att: 'уважава го', notes: ['Балмонд обеща да намери Учителя', 'дава му пропуск за кея'] })
+    expect(g.rumors).toHaveLength(1)
+    expect(nm({ game: g, action: 'Питам Валмарк за кея', lastReply: '' })).toMatch(/Капитан Валмарк \(уважава го\): Балмонд обеща/)
+    expect(nm({ game: g, action: 'Отивам на пазара', lastReply: '' })).toBe('')
+    const back = parseGame(serializeGame(g))
+    expect(back.npcs).toEqual(g.npcs)
+    applyChanges(g, { map: 'x/other.webp' })
+    expect(g.area).toBeUndefined()
+  })
+  it('splits the prompt into a cached context and the changing part', () => {
+    const g = emptyGame()
+    const p = bpp({ game: g, notes: [{ path: 'n.md', title: 'Хомлет', body: 'Село.' } as never], journalTail: 'вчера', action: 'Влизам', includeSecrets: false, adventure: { title: 'Глава 4', areas: '1. Палуба · 2. Олтар', area: { name: '2. Олтар', text: 'Черен олтар.' } }, rumors: ['Слух едно.'] })
+    expect(p.context).toMatch(/## Бележка: Хомлет/)
+    expect(p.context).toMatch(/## Ключ на картата \(Глава 4\)/)
+    expect(p.context).not.toMatch(/Влизам|Черен олтар/)
+    expect(p.volatile).toMatch(/## Зона 2\. Олтар[^\n]*\nЧерен олтар\./)
+    expect(p.volatile).toMatch(/Слух едно\./)
+    expect(p.volatile).toMatch(/## Ходът на играча\nВлизам$/)
+    expect(p.user).toBe(p.context + '\n\n' + p.volatile)
+  })
+})

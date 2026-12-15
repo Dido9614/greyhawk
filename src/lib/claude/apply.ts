@@ -1,4 +1,5 @@
 import { addDays, dateText, parseGhDate } from '../game/extras'
+import { sameRumor } from '../game/adventure'
 import { addCompanion, addLog, parseDowntime, changeItems, changeMoney, clearDeathIfUp, COINS, concentrationCheck, d20, ensurePartyTokens, moneyText, newTokenId, removeCompanion, setCompanionHp, setMap, type Companion, type GameState, type Money, type Quest, type RollRequest, type Token, type TokenKind } from '../game/state'
 
 export interface Changes {
@@ -23,6 +24,12 @@ export interface Changes {
   /** Clues from "Тайни и улики" the hero just found (a few words of each). */
   clues?: string[]
   factions?: Record<string, { rep?: number; why?: string }>
+  /** The numbered area of the map the hero is in now ("5"), or null when outside the key. */
+  area?: string | null
+  /** What an NPC now remembers or feels about the hero. */
+  npc?: Record<string, { att?: string; note?: string }>
+  /** Rumours the hero just heard (a sentence each). */
+  rumors?: string[]
   downtime?: { mop?: number; days?: number; training?: { name: string; done?: number; total?: number } | null }
   tokens?: Record<string, Partial<Pick<Token, 'x' | 'y' | 'hp' | 'maxHp' | 'cond' | 'hidden' | 'name' | 'speed'>>>
   add?: Partial<Token>[]
@@ -155,6 +162,13 @@ export function describe(game: GameState, c: Changes): string[] {
   if (c.time?.date && parseGhDate(c.time.date)) out.push('Дата: ' + dateText(parseGhDate(c.time.date, game.date?.year)!))
   else if (isNum(c.time?.days) && c.time!.days! > 0) out.push(`Минават ${c.time!.days} ${c.time!.days === 1 ? 'ден' : 'дни'}`)
   for (const cl of c.clues ?? []) if (typeof cl === 'string' && cl.trim()) out.push('Улика: ' + cl.trim())
+  if (typeof c.area === 'string' && c.area && c.area !== game.area) out.push('Зона: ' + c.area)
+  for (const [name, m] of Object.entries(c.npc ?? {})) {
+    if (!m || typeof m !== 'object') continue
+    if (m.att && m.att !== game.npcs?.[name]?.att) out.push(`${name}: ${m.att}`)
+    if (m.note) out.push(`${name} помни: ${m.note}`)
+  }
+  for (const r of c.rumors ?? []) if (typeof r === 'string' && r.trim() && !(game.rumors ?? []).some((x) => sameRumor(x.text, r))) out.push('Слух: ' + r.trim())
   for (const [name, f] of Object.entries(c.factions ?? {})) {
     if (!f || !isNum(f.rep)) continue
     const old = game.factions?.[name]?.rep ?? 0
@@ -219,6 +233,27 @@ export function applyChanges(game: GameState, c: Changes) {
     // The DM hurt a concentrating hero and asked for nothing else: the site asks for the save.
     if (lost > 0 && !(c.roll && typeof c.roll.formula === 'string')) concentrationCheck(game, lost)
   }
+  if (c.area === null) delete game.area
+  else if (typeof c.area === 'string' && c.area.trim()) game.area = c.area.trim().slice(0, 20)
+  for (const [name, m] of Object.entries(c.npc ?? {})) {
+    if (!m || typeof m !== 'object' || !name.trim()) continue
+    game.npcs ??= {}
+    // Read back through the game object: with reactive state the new value is a wrapped copy.
+    const all = game.npcs
+    const cur = all[name] ?? { notes: [] }
+    if (typeof m.att === 'string' && m.att.trim()) cur.att = m.att.trim().slice(0, 80)
+    if (typeof m.note === 'string' && m.note.trim() && !cur.notes.includes(m.note.trim())) cur.notes = [...cur.notes, m.note.trim().slice(0, 200)].slice(-8)
+    all[name] = cur
+  }
+  for (const r of c.rumors ?? []) {
+    if (typeof r !== 'string' || !r.trim()) continue
+    game.rumors ??= []
+    const list = game.rumors
+    if (!list.some((x) => sameRumor(x.text, r))) {
+      list.push({ text: r.trim().slice(0, 400) })
+      addLog(game, 'Слух: ' + r.trim().slice(0, 120))
+    }
+  }
   if (c.time && typeof c.time === 'object') {
     const set = typeof c.time.date === 'string' ? parseGhDate(c.time.date, game.date?.year) : null
     if (set) game.date = set
@@ -227,7 +262,8 @@ export function applyChanges(game: GameState, c: Changes) {
   }
   for (const [name, f] of Object.entries(c.factions ?? {})) {
     if (!f || typeof f !== 'object' || !name.trim()) continue
-    const all = (game.factions ??= {})
+    game.factions ??= {}
+    const all = game.factions
     const cur = all[name] ?? { rep: 0 }
     const rep = isNum(f.rep) ? Math.max(-3, Math.min(3, Math.round(f.rep))) : cur.rep
     if (rep !== cur.rep) addLog(game, `${name}: репутация ${cur.rep > 0 ? '+' + cur.rep : cur.rep} → ${rep > 0 ? '+' + rep : rep}${f.why ? ` (${f.why})` : ''}`)
@@ -241,7 +277,8 @@ export function applyChanges(game: GameState, c: Changes) {
     if (d.training && (d.training.done !== before?.training?.done || d.training.name !== before?.training?.name)) addLog(game, `Обучение: ${d.training.name} ${d.training.done}/${d.training.total} дни`)
   }
   if (c.travel && typeof c.travel === 'object') {
-    const t = (game.travel ??= { on: false, day: 1, dest: '' })
+    game.travel ??= { on: false, day: 1, dest: '' }
+    const t = game.travel
     if (typeof c.travel.on === 'boolean') t.on = c.travel.on
     if (isNum(c.travel.day)) t.day = Math.max(1, Math.round(c.travel.day))
     if (typeof c.travel.dest === 'string') t.dest = c.travel.dest
@@ -320,6 +357,7 @@ export function applyChanges(game: GameState, c: Changes) {
   }
   if (typeof c.map === 'string' && c.map && c.map !== game.battle.map) {
     setMap(game, c.map)
+    if (typeof c.area !== 'string') delete game.area
     ensurePartyTokens(game)
   }
   for (const it of c.gain ?? []) {
